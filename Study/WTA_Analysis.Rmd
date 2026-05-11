@@ -18,14 +18,15 @@ knitr::opts_chunk$set(echo = FALSE, warning = FALSE, message = FALSE)
 
 ```{r warning=FALSE, message=FALSE}
 # Load data and libraries
+source('libraries.R')
 load("../Data/datos_combinados.RData")
 data <- datos_combinados
-source('libraries.R')
 
-folder_path <- "G:/Protected Ranking - WTA/Protected Ranking - WTA/Data/"
+folder_path <- "G:/Github WTA PR/WTA-Protected-Ranking-Analysis/Data/"
 
 # Combine path and filename
 full_path <- paste0(folder_path, "Protected Ranking Entries.xlsx") 
+
 # Import the data
 pr_excel <- read_excel(full_path)
 ```
@@ -35,7 +36,9 @@ pr_excel <- read_excel(full_path)
 
 # Trigger Warnings
 
-The database is not complete, the PR players database seems to be good even if few matches are missing. It is possible that there are other missing data about some matches and also about entry categories. Here are the statistical approaches applied to this database.
+The database is not complete, the PR players database seems to be good even if few matches are missing. There are some missing data in the LL, Q, A and WC categories. Here are the statistical approaches applied to this database.
+
+Comments in this Rmd document are not as accurate as in the paper, it was only a draft for the future ideas and redaction.
 
 ## Goals
 
@@ -44,15 +47,22 @@ Three goals related to WTA protected ranking tennis players are examined using G
 - Goal 1 (**G1**): Study of the ranking allocated to WTA protected ranking (**PR**) 
 players upon their return. Two statistical approaches were implemented:
   - Bradley–Terry model
-  - An Additive Logistic Regression Model with Natural Splines.
+  - An Additive Logistic Regression Model with Natural Splines (and a baseline model).
 - Goal 2 (**G2**): Factors associated with victories among WTA PR players.
-- Goal 3 (**G3**): Factors associated with retirements among WTA PR players. (only 4 observations, be careful)
+- Goal 3 (**G3**): Factors associated with retirements among WTA PR players. (only 6 observations)
+
+(Additionnal Goal: Recovery of the database for the PR entry category )
 
 ## Conclusions
 
-Later
+Competitive Validity of the PR System (G1): Bradley-Terry and spline-based logistic regression models reveal that while PR players fit competitively within the tournament draw, their historical "frozen" ranking exhibits distinct, non-linear predictive dynamics compared to active players.
 
-# EDA
+Predictors of Success (G2): Match outcomes for returning players are significantly modulated by specific contextual factors, most notably the baseline ranking advantage over their opponent and the court surface.
+
+Retirement & Physical Readiness (G3): In-match retirements among PR players are rare (only 6 recorded events). While this restricts multivariable statistical modeling, it descriptively suggests that athletes utilizing a PR typically return with robust physical readiness and a low immediate withdrawal risk.
+
+
+# Exploratory Data Analysis (EDA)
 
 ## Variables
 
@@ -61,12 +71,14 @@ Later
 To check if no covariate is missing.
 
 - `surface`:       Grass/Clay/Hard
+- `gs_tournament`: australian open/ us open/ roland garros/ wimbledon
 - `round`: Preliminary/Final/Qualifying 
+- `round_level`: Q1/Q2/Q3/R128/R64/R32/R16/QF/SF/F
 - `year`:          2000-2024
-- `loser_hand`:    L/R/U/NA (Left/Right/Unknown/Missing Data)
+- `loser_hand`:    L/R/U/NA (Left/Right/Unknown/NA (Missing Data))
 - `winner_hand`:   L/R/U (Left/Right/Unknown)
-- `PR_hand`:       A/L/R/U (ambidextrous/Left/Right/Unknown) 
-- `non-PR_hand`:   A/L/R/U (ambidextrous/Left/Right/Unknown of the non-PR?) 
+- `PR_hand`:       A/L/R/U (Left/Right/Unknown) 
+- `non-PR_hand`:   A/L/R/U (Left/Right/Unknown) 
 - `dif_age`:       difference between winner age and loser age.
 - `dif_rank`:      difference between winner rank and loser rank.
 - `dif_age_PR`:    difference between PR age and non-PR age. 
@@ -78,6 +90,9 @@ To check if no covariate is missing.
 
 - Goals 1 & 2: `PRW`. Protected Ranking Winner.
 - Goal 3: `Retirement`. Retirements.
+
+
+# Preliminary work on the database
 
 ```{r}
 # Creation of Grand Slams database without unnecessary columns
@@ -247,10 +262,6 @@ data_GS <- data_GS %>%
 ```
 
 
-# Check the results
-table(data_GS$gs_type, data_GS$gs_factor)
-
-
 ### Analysing the PR data compared to before
 
 ```{r}
@@ -294,33 +305,14 @@ gg_pr_before <- ggplot(PR_summary_before, aes(x = year, y = count)) +
     panel.grid.minor = element_blank()
   )
 
-# Save the plot
-ggsave("Nb_PR_fulldatabase.png", plot = gg_pr_before, width = 8, height = 5, dpi = 300)
+plot(gg_pr_before)
+# Save the plot as png to include in the report
+#ggsave("Nb_PR_fulldatabase.png", plot = gg_pr_before, width = 8, height = 5, dpi = 300)
 ```
+The plot of after the recovery of the database is provided later in the comments (Goal 2)
 
-After the database improvement:
 
-```{r}
-PR_summary <- data_GS %>%
-  group_by(year) %>%
-  summarise(count = sum(PR == "Yes"))
-
-# 2. Create the bar chart
-ggplot(PR_summary, aes(x = year, y = count)) +
-  geom_col(fill = "skyblue", color = "black") + 
-  # Force the x-axis to show every 2 years specifically
-  scale_x_continuous(breaks = seq(2000, 2024, by = 2), limits = c(1999.5, 2024.5)) + 
-  scale_y_continuous(breaks = seq(0, 30, by = 5), limits = c(0, 30.5))+
-  labs(title = "Number of Matches Played with a Protected Ranking (2000–2024)",
-       subtitle = "Displaying total match count per year where PR = 'Yes'",
-       x = "Year",
-       y = "Number of Matches") +
-  theme_minimal() +
-  theme(plot.title = element_text(face = "bold", size = 14),
-        axis.text.x = element_text(angle = 45, hjust = 1))
-```
-
-It seems that the quality on PR data is now better then before.
+The quality of PR data in the database is better mow than before.
 
 
 ### Changes in the "games" variable 
@@ -396,6 +388,7 @@ tab_data <- createTable(res_data, show.p.overall = FALSE)
 # 3. Print the result
 print(tab_data)
 ```
+
 Some little commentaries: matches seems to be almost equally distribute (2 grand slams on hard, 51.8%). Same remark for the rounds. 1.39% of all the matches was not complete. We only have few Alternate and Lucky Loser players in the database (<1%). This may be a problem. The median difference of rank is -28 rank which means that matches are often unbalanced according to ranks.
 
 
@@ -629,9 +622,10 @@ gg_matrix <- ggplot(res, aes(x = player1_abbr, y = player2, fill = prob)) +
     legend.title = element_text(face = "bold", size = 10)
   )
 
+print(gg_matrix)
 
-# 3. Save the plot
-ggsave("matrix_BTm.png", plot = gg_matrix, width = 8, height = 6.5, dpi = 300)
+# Save the plot
+#ggsave("matrix_BTm.png", plot = gg_matrix, width = 8, height = 6.5, dpi = 300)
 ```
 
 The data shows a clear hierarchy in how Protected Ranking (PR) players perform against other entry types. PR players consistently defeat lower-ranked categories but Alternate, showing strong win probabilities against Lucky Losers (0.64), Wild Cards (0.59) and Qualifiers (0.54) players. However, the match up against Alternate is nearly a coin toss at 0.49. But we  have to keep in mind that the Alternate category was not statistically significant. This might be due to small sample sizes.
@@ -672,8 +666,9 @@ gg_updated <- gg +
     axis.text = element_text(size = 11)
   )
 
-ggsave("raw_abilities.png", plot = gg_updated, device = "tiff", 
-       width = 8, height = 4.5, dpi = 300)
+#Save the plot
+#ggsave("raw_abilities.png", plot = gg_updated, device = "tiff", width = 8, height = 4.5, dpi = 300)
+
 print(gg_updated)
 ```
 
@@ -841,7 +836,8 @@ gg_win_prob <- ggplot(plot_data, aes(x = dif_rank, y = prob, color = entry_A, fi
   scale_y_continuous(labels = scales::percent, limits = c(0, 1))
 
 # 5. Save the plot with professional proportions
-ggsave("predicted_win_proba_by_rankingdiff.png", plot = gg_win_prob, width = 8, height = 5, dpi = 300)
+#ggsave("predicted_win_proba_by_rankingdiff.png", plot = gg_win_prob, width = 8, height = 5, dpi = 300)
+print(gg_win_prob)
 ```
 
 
@@ -878,11 +874,11 @@ Model with splines = 3, interaction term
 
 
 ```{r}
-
 mod_win_spline1 <- glm(cbind(pos, neg) ~ ns(dif_rank, df = 3) * entry_A, 
                       data = data_agg2, family = binomial)
 summary(mod_win_spline1)
 ```
+
 Trying to plot the results
 
 ```{r}
@@ -939,12 +935,10 @@ gg_win_prob_spline <- ggplot(plot_data_spline, aes(x = dif_rank, y = prob, color
   ) +
   scale_y_continuous(labels = scales::percent, limits = c(0, 1))
 
+print(gg_win_prob_spline)
 # 4. Save the plot with professional proportions
-ggsave("predictedwinprobspline.png", plot = gg_win_prob_spline, width = 8, height = 5, dpi = 300)
+# ggsave("predictedwinprobspline.png", plot = gg_win_prob_spline, width = 8, height = 5, dpi = 300)
 ```
-
-
-
 
 # Model with splines, df = 3, no interaction term
 
@@ -1034,6 +1028,7 @@ While the model is highly accurate within the standard ranking range (+/- 500 po
 
 We have to build a PR players database to look at Goals 2 and 3.
 
+This is the plot of PR after the recovery of the database
 ```{r}
 PR_summary <- data_GS %>%
   group_by(year) %>%
@@ -1077,6 +1072,9 @@ data_PR$non_PR_hand <- factor(data_PR$non_PR_hand)
 ## Select complete cases of relevant variables for goal 2
 d2.0 <- data_PR[,c("year", "surface", "PR_hand", "non_PR_hand",
                  "round_level", "dif_age_PR", "dif_rank_PR", "PRW","PRL", "games", "gs_tournament")]
+
+d2.1 <- data_PR[,c("year", "surface", "PR_hand", "non_PR_hand",
+                 "round_level", "dif_age_PR", "dif_rank_PR", "PRW", "games", "gs_tournament")]
 d2 <- d2.0[complete.cases(d2.0),]
 ```
 
@@ -1199,8 +1197,9 @@ gg_pr_dist <- ggplot(freq_table, aes(x = pr_match_count, y = n_tournaments)) +
     panel.grid.minor = element_blank() # Removes minor grid lines for a cleaner background
   )
 
+plot(gg_pr_dist)
 # 4. Save the plot
-ggsave("PRmatchespertournament.png", plot = gg_pr_dist, width = 8, height = 5, dpi = 300)
+#ggsave("PRmatchespertournament.png", plot = gg_pr_dist, width = 8, height = 5, dpi = 300)
 ```
 
 Data for the IP part of the result with gs_tournament as the ref category
@@ -1259,9 +1258,6 @@ print(rr_ao);  print(rd_ao)
 print(rr_wim); print(rd_wim)
 ```
 
-
-
-
 ## Modeling part
 
 Logistic regression applied to the data (the variables are: year, surface, gs_tournament,PR_hand, games, non_PR_hand, round, dif_age_PR,dif_rank_PR). A stepwise selection was applied. 
@@ -1271,7 +1267,7 @@ Logistic regression applied to the data (the variables are: year, surface, gs_to
 mod_glm_null <- glm(PRW ~ 1, data = d2, family = binomial)
 
 # 2. The "Full" model: Retirement ~ . (Test every variable in d2)
-mod_glm_full <- glm(PRW ~ ., data = d2, family = binomial)
+mod_glm_full <- glm(PRW ~ .-PRL, data = d2, family = binomial)
 
 # 3. Forward Stepwise Selection: Start at Null, move toward Full
 mod_glm1 <- stats::step(mod_glm_full, 
@@ -1311,7 +1307,7 @@ corrplot(cor_matrix, method = "shade", type = "lower")
 ```
 
 ```{r}
-d2_cart <- d2.0 %>%
+d2_cart <- d2.1 %>%
   filter(complete.cases(.)) %>%
   mutate(across(where(is.character), as.factor)) %>%
 
@@ -1327,37 +1323,37 @@ plot(mod_ct)
 With 1000 bootstrap iterations, we have selected the variables with a percentage higher than 70%. 
 The only selected variable is the difference in rank between the PR player and the non-PR player and the number of games.The difference of age could be considered.The difference with the glm proposed before is that the "surface" or "gs_tournament" variable is not significant at all. 
 
-
+To run if you don't already have the matrix_sel for the bootstrap method
 ```{r}
-# To run only one time because it takes time
-# 1. Setup
-nboot <- 1000
-# Identify your predictors (all columns in d2 except PRW)
-pred_vars <- names(d2)[-which(names(d2) == "PRW")]
-# Create an empty matrix to store results (1000 rows x number of variables)
-matrix_sel <- matrix(0, nrow = nboot, ncol = length(pred_vars))
-colnames(matrix_sel) <- pred_vars
-
-# 2. The Bootstrap Loop
-set.seed(123) # For reproducibility
-for (i in 1:nboot) {
-  # Create a bootstrap sample (resample with replacement)
-  data_boot <- d2[sample(1:nrow(d2), replace = TRUE), ]
-  
-  # Fit a full model
-  full_mod <- glm(PRW ~ ., data = data_boot, family = binomial)
-  
-  # Perform Stepwise Selection (Direction = "both" is standard)
-  # trace=0 keeps the console clean
-  step_mod <- stepAIC(full_mod, direction = "both", trace = 0)
-  
-  # Record which variables were kept in this iteration
-  vars_kept <- names(coef(step_mod))
-  matrix_sel[i, which(pred_vars %in% vars_kept)] <- 1
-}
-
-# Optional: Save it so you don't have to run it again (it takes a minute)
-#save(matrix_sel, file = "matrix_sel.RData")
+# # To run only one time because it takes time
+# # 1. Setup
+# nboot <- 1000
+# # Identify your predictors (all columns in d2 except PRW)
+# pred_vars <- names(d2)[-which(names(d2) == "PRW")]
+# # Create an empty matrix to store results (1000 rows x number of variables)
+# matrix_sel <- matrix(0, nrow = nboot, ncol = length(pred_vars))
+# colnames(matrix_sel) <- pred_vars
+# 
+# # 2. The Bootstrap Loop
+# set.seed(123) # For reproducibility
+# for (i in 1:nboot) {
+#   # Create a bootstrap sample (resample with replacement)
+#   data_boot <- d2[sample(1:nrow(d2), replace = TRUE), ]
+#   
+#   # Fit a full model
+#   full_mod <- glm(PRW ~ ., data = data_boot, family = binomial)
+#   
+#   # Perform Stepwise Selection (Direction = "both" is standard)
+#   # trace=0 keeps the console clean
+#   step_mod <- stepAIC(full_mod, direction = "both", trace = 0)
+#   
+#   # Record which variables were kept in this iteration
+#   vars_kept <- names(coef(step_mod))
+#   matrix_sel[i, which(pred_vars %in% vars_kept)] <- 1
+# }
+# 
+# # Optional: Save it so you don't have to run it again (it takes a minute)
+# #save(matrix_sel, file = "matrix_sel.RData")
 ```
 
 ```{r}
@@ -1373,6 +1369,9 @@ form <- as.formula(paste('PRW ~',paste0(sel_var,collapse = '+')))
 mod_prw_2 <- glm(form, d2, family=binomial)
 summary(mod_prw_2)
 ```
+This is not exactly the same result as the study, we have to speak of that in the report. Maybe try an other method better than stepwise. 
+
+
 
 ```{r}
 # Model with only rank, games, surface 
@@ -1453,8 +1452,9 @@ gg_or <- ggplot(plot_data, aes(y = term, x = estimate, xmin = conf.low, xmax = c
     panel.grid.minor = element_blank() # Removes minor grid lines to make the plot cleaner
   )
 
-# 5. Save the plot (No spaces in the filename!)
-ggsave("odds_ratios_PR_players.png", plot = gg_or, width = 8, height = 4, dpi = 300)
+print(gg_or)
+# 5. Save the plot
+#ggsave("odds_ratios_PR_players.png", plot = gg_or, width = 8, height = 4, dpi = 300)
 ```
 
 # G3: Retirements in Protected Ranking
@@ -1575,8 +1575,9 @@ gg_pr_before <- ggplot(PR_summary_before, aes(x = year, y = count)) +
     panel.grid.minor = element_blank() # Cleans up the background
   )
 
+print(gg_pr_before)
 # 3. Save the plot with professional proportions
-ggsave("Nb_PR_fulldatabase.png", plot = gg_pr_before, width = 8, height = 5, dpi = 300)
+#ggsave("Nb_PR_fulldatabase.png", plot = gg_pr_before, width = 8, height = 5, dpi = 300)
 ```
 
 Appendix 2, combining the data before and after reconstructing the database:
@@ -1631,8 +1632,8 @@ gg_combined_dodged <- ggplot(plot_data_combined, aes(x = year, y = count, fill =
     legend.text = element_text(size = 11, face = "bold"),
     panel.grid.minor = element_blank()
   )
-
-ggsave("Nb_PR_Combined_Dodged.png", plot = gg_combined_dodged, width = 8, height = 5, dpi = 300)
+print(gg_combined_dodged)
+#ggsave("Nb_PR_Combined_Dodged.png", plot = gg_combined_dodged, width = 8, height = 5, dpi = 300)
 ```
 
 
@@ -1690,20 +1691,8 @@ gg_combined_entries_fixed <- ggplot(combined_summary, aes(x = year, y = count)) 
     panel.spacing = unit(1.5, "lines") 
   )
 
+print(gg_combined_entries_fixed)
 # 3. Save the plot
-ggsave("Nb_Special_Entries_GS_Fixed.png", plot = gg_combined_entries_fixed, width = 10, height = 7, dpi = 300)
+#ggsave("Nb_Special_Entries_GS_Fixed.png", plot = gg_combined_entries_fixed, width = 10, height = 7, dpi = 300)
 ```
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+# The end. 
