@@ -1,0 +1,1709 @@
+---
+title: "PR players WTA"
+author: "Maxence_Jacquemin"
+date: "`r Sys.Date()`"
+output: 
+  html_document:
+    code_folding: hide
+    toc: yes
+    toc_float:
+      collapsed: true
+    number_sections: false
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, warning = FALSE, message = FALSE)
+```
+
+
+```{r warning=FALSE, message=FALSE}
+# Load data and libraries
+load("../Data/datos_combinados.RData")
+data <- datos_combinados
+source('libraries.R')
+
+folder_path <- "G:/Protected Ranking - WTA/Protected Ranking - WTA/Data/"
+
+# Combine path and filename
+full_path <- paste0(folder_path, "Protected Ranking Entries.xlsx") 
+# Import the data
+pr_excel <- read_excel(full_path)
+```
+
+
+# Executive summary
+
+# Trigger Warnings
+
+The database is not complete, the PR players database seems to be good even if few matches are missing. It is possible that there are other missing data about some matches and also about entry categories. Here are the statistical approaches applied to this database.
+
+## Goals
+
+Three goals related to WTA protected ranking tennis players are examined using Grand Slams match data from 2000 to 2024:
+
+- Goal 1 (**G1**): Study of the ranking allocated to WTA protected ranking (**PR**) 
+players upon their return. Two statistical approaches were implemented:
+  - Bradley–Terry model
+  - An Additive Logistic Regression Model with Natural Splines.
+- Goal 2 (**G2**): Factors associated with victories among WTA PR players.
+- Goal 3 (**G3**): Factors associated with retirements among WTA PR players. (only 4 observations, be careful)
+
+## Conclusions
+
+Later
+
+# EDA
+
+## Variables
+
+**Relevant covariates**:
+
+To check if no covariate is missing.
+
+- `surface`:       Grass/Clay/Hard
+- `round`: Preliminary/Final/Qualifying 
+- `year`:          2000-2024
+- `loser_hand`:    L/R/U/NA (Left/Right/Unknown/Missing Data)
+- `winner_hand`:   L/R/U (Left/Right/Unknown)
+- `PR_hand`:       A/L/R/U (ambidextrous/Left/Right/Unknown) 
+- `non-PR_hand`:   A/L/R/U (ambidextrous/Left/Right/Unknown of the non-PR?) 
+- `dif_age`:       difference between winner age and loser age.
+- `dif_rank`:      difference between winner rank and loser rank.
+- `dif_age_PR`:    difference between PR age and non-PR age. 
+- `dif_rank_PR`:   difference between PR rank and non-PR rank. 
+- `games`:   Sum of the number of the games during a match  
+
+
+**Outcomes**: 
+
+- Goals 1 & 2: `PRW`. Protected Ranking Winner.
+- Goal 3: `Retirement`. Retirements.
+
+```{r}
+# Creation of Grand Slams database without unnecessary columns
+data_GS <- data %>%
+  filter(year >= 2000, year <= 2024, tourney_level_bucket == "Grand Slams") %>%
+  dplyr::select(
+    -best_of, 
+    -Source, 
+    -sum_age, 
+    -mean_age, 
+    -sum_rank, 
+    -mean_rank, 
+    -winner_age_21, 
+    -loser_age_21,
+    -dif_age_0, 
+    -mean_age_21, 
+    -winner_rank_400, 
+    -loser_rank_400, 
+    -dif_rank_70, 
+    -Source_Def, 
+    -has_dash, 
+    -dif_age_0.2, 
+    -dif_rank_45
+  )
+```
+
+
+```{r}
+# HUGE STEP TO CORRECT ALL THE PR DATABASE
+# At the end, we should find 746 obs of PR players
+# --- STEP 1: PLAYER NAME REPLACEMENTS ---
+# Creating a mapping for players who have different names in the databases
+name_replacements <- c(
+  "Zheng Saisai"        = "Saisai Zheng",
+  "Viktoriya Kutuzova"  = "Viktoria Kutuzova",
+  "Chan Yung Jan"       = "Yung Jan Chan",
+  "Iveta Melzer"        = "Iveta Benesova",
+  "Peng Shuai"          = "Shuai Peng",
+  "CoCo Vandeweghe"     = "Coco Vandeweghe",
+  "CiCi Bellis"         = "Catherine Cartan Bellis",
+  "Daria Gavrilova"     = "Daria Saville",
+  "Kateryna Kozlova"    = "Kateryna Baindl",
+  "Tszvetana Pironkova" = "Tsvetana Pironkova",
+  "Evgenia Rodina"      = "Evgeniya Rodina",
+  "Margarita Betova"    = "Margarita Gasparyan",
+  "Wang Qiang"          = "Qiang Wang",
+  "Zhang Shuai"         = "Shuai Zhang"
+)
+
+# Apply replacements and remove duplicates from the Excel reference
+pr_excel_clean <- pr_excel %>%
+  mutate(Player = ifelse(Player %in% names(name_replacements), 
+                         name_replacements[Player], 
+                         Player)) %>%
+  distinct(Year, Slam, Player)
+
+# --- STEP 2: PREPARE LOOKUP KEYS ---
+# Normalizing names and tournament names for a perfect match
+pr_lookup_keys <- pr_excel_clean %>%
+  mutate(
+    # Use lowercase and normalize French Open to Roland Garros
+    Slam_norm = Slam %>% 
+      tolower() %>% 
+      str_replace("french open", "roland garros"),
+    
+    # Format name: "Anna Lena" (Capital letters, no dashes)
+    Player_formatted = Player %>% 
+      str_replace_all("-", " ") %>% 
+      str_squish() %>% 
+      str_to_title(),
+    
+    key = paste(Year, Slam_norm, Player_formatted, sep = "_")
+  ) %>%
+  pull(key)
+
+# --- STEP 3: UPDATE DATABASE & HANDLE PROMOTION LOGIC ---
+data_GS <- data_GS %>%
+  mutate(
+    # Normalize tournament names to catch "Aus Open Qualies" as "Australian Open"
+    match_tourney_norm = case_when(
+      str_detect(tourney_name_norm, "australian open|aus open qualies") ~ "australian open",
+      str_detect(tourney_name_norm, "roland garros|french open")       ~ "roland garros",
+      str_detect(tourney_name_norm, "wimbledon")                       ~ "wimbledon",
+      str_detect(tourney_name_norm, "us open")                        ~ "us open",
+      TRUE ~ tourney_name_norm
+    ),
+    
+    # Clean names in the current database for comparison
+    winner_name_clean = winner_name %>% str_replace_all("-", " ") %>% str_squish() %>% str_to_title(),
+    loser_name_clean  = loser_name %>% str_replace_all("-", " ") %>% str_squish() %>% str_to_title(),
+    
+    # Initial PR detection based on the Excel list
+    winner_is_pr = paste(year, match_tourney_norm, winner_name_clean, sep = "_") %in% pr_lookup_keys,
+    loser_is_pr  = paste(year, match_tourney_norm, loser_name_clean, sep = "_") %in% pr_lookup_keys,
+    
+    # First update: update flags based on direct matches
+    PRW = ifelse(winner_is_pr, 1, PRW),
+    PRL = ifelse(loser_is_pr, 1, PRL),
+    PR  = ifelse(winner_is_pr | loser_is_pr, "Yes", PR),
+    
+    winner_entry = ifelse(winner_is_pr, "Protected Ranking", winner_entry),
+    loser_entry  = ifelse(loser_is_pr, "Protected Ranking", loser_entry)
+  ) %>%
+  # --- STEP 4: QUALIFIER TO PR PROMOTION ---
+  # If a player was PR in Qualies, ensure they are PR in Main Draw matches too
+  group_by(year, tourney_id) %>%
+  mutate(
+    # Identify all players who have at least one match flagged as PR in this specific tournament
+    pr_players_in_event = list(unique(c(winner_name_clean[winner_is_pr], 
+                                        loser_name_clean[loser_is_pr])))
+  ) %>%
+  rowwise() %>%
+  mutate(
+    # If the player exists in the "PR list" for this tournament, force PR status
+    is_winner_promoted = winner_name_clean %in% pr_players_in_event,
+    is_loser_promoted  = loser_name_clean %in% pr_players_in_event,
+    
+    PRW = ifelse(is_winner_promoted, 1, PRW),
+    PRL = ifelse(is_loser_promoted, 1, PRL),
+    PR  = ifelse(is_winner_promoted | is_loser_promoted, "Yes", PR),
+    
+    winner_entry = ifelse(is_winner_promoted, "Protected Ranking", winner_entry),
+    loser_entry  = ifelse(is_loser_promoted, "Protected Ranking", loser_entry)
+  ) %>%
+  ungroup() %>%
+  # Clean up temporary helper columns
+  dplyr::select(-winner_name_clean, -loser_name_clean, -winner_is_pr, -loser_is_pr, 
+                -match_tourney_norm, -pr_players_in_event, -is_winner_promoted, -is_loser_promoted)
+
+# Targeted update for the specific match involving Yung Jan Chan in 2014 
+data_GS <- data_GS %>%
+  mutate(
+    # Update loser_entry
+    loser_entry = ifelse(tourney_id == "2014-W-SL-AUS-01A-2014" & loser_name == "Yung Jan Chan", 
+                         "Protected Ranking", loser_entry),
+    # Update PRL (Protected Ranking Loser)
+    PRL = ifelse(tourney_id == "2014-W-SL-AUS-01A-2014" & loser_name == "Yung Jan Chan", 
+                 1, PRL),
+    # Update PR (Protected Ranking flag)
+    PR = ifelse(tourney_id == "2014-W-SL-AUS-01A-2014" & loser_name == "Yung Jan Chan", 
+                "Yes", PR))
+
+```
+
+```{r}
+data_GS <- data_GS %>%
+  mutate(surface         = fct_relevel(surface,      c("Grass","Clay","Hard")),
+         round_level           = fct_relevel(round_level,        c("Qualifying Round","Preliminary Round","Final Round")),
+         win_better_rank = factor(if_else(winner_rank<loser_rank,'Yes','No'), levels=c('No','Yes')),
+         PRW             = factor(PRW))
+```
+
+# New column to use as only the 4 Grand Slams.
+```{r}
+data_GS <- data_GS %>%
+  mutate(gs_tournament = case_when(
+    grepl("australian open|aus open qualies", tourney_name_norm, ignore.case = TRUE) ~ "australian open",
+    grepl("roland garros|french open", tourney_name_norm, ignore.case = TRUE) ~ "roland garros",
+    grepl("wimbledon", tourney_name_norm, ignore.case = TRUE) ~ "wimbledon",
+    grepl("us open", tourney_name_norm, ignore.case = TRUE) ~ "us open",
+    TRUE ~ NA_character_
+  )) %>%
+  # 2. Transform into a factor with levels 1 to 4
+  mutate(gs_factor = factor(gs_tournament, 
+                            levels = c("australian open", "roland garros", "wimbledon", "us open"),
+                            labels = c(1, 2, 3, 4)))
+```
+
+
+# Check the results
+table(data_GS$gs_type, data_GS$gs_factor)
+
+
+### Analysing the PR data compared to before
+
+```{r}
+#To be sure we have 746 obs
+data_PR <- data_GS %>%
+  filter(PR == "Yes")
+```
+
+Before database improvement
+
+```{r}
+# Filter data and summarize
+data_GS_before <- data %>%
+  filter(year >= 2000, year <= 2024, tourney_level_bucket == "Grand Slams")
+
+PR_summary_before <- data_GS_before %>%
+  group_by(year) %>%
+  summarise(count = sum(PR == "Yes"))
+
+# Create the bar chart with updated formatting and color
+gg_pr_before <- ggplot(PR_summary_before, aes(x = year, y = count)) +
+  # Updated fill to the professional blue and added linewidth to match your other plots
+  geom_col(fill = "#0072B2", color = "black", linewidth = 0.3) + 
+  
+  # Force the x-axis to show every 2 years specifically
+  scale_x_continuous(breaks = seq(2000, 2024, by = 2), limits = c(1999.5, 2024.5)) + 
+  scale_y_continuous(breaks = seq(0, 30, by = 5), limits = c(0, 30.5)) +
+  
+  labs(
+    x = "Year",
+    y = "Number of Matches"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_blank(),
+    plot.subtitle = element_blank(),
+    axis.title.x = element_text(size = 12, face = "bold", margin = margin(t = 10)),
+    axis.title.y = element_text(size = 12, face = "bold", margin = margin(r = 10)),
+    axis.text.x = element_text(angle = 45, hjust = 1, size = 11),
+    axis.text.y = element_text(size = 11),
+    panel.grid.minor = element_blank()
+  )
+
+# Save the plot
+ggsave("Nb_PR_fulldatabase.png", plot = gg_pr_before, width = 8, height = 5, dpi = 300)
+```
+
+After the database improvement:
+
+```{r}
+PR_summary <- data_GS %>%
+  group_by(year) %>%
+  summarise(count = sum(PR == "Yes"))
+
+# 2. Create the bar chart
+ggplot(PR_summary, aes(x = year, y = count)) +
+  geom_col(fill = "skyblue", color = "black") + 
+  # Force the x-axis to show every 2 years specifically
+  scale_x_continuous(breaks = seq(2000, 2024, by = 2), limits = c(1999.5, 2024.5)) + 
+  scale_y_continuous(breaks = seq(0, 30, by = 5), limits = c(0, 30.5))+
+  labs(title = "Number of Matches Played with a Protected Ranking (2000–2024)",
+       subtitle = "Displaying total match count per year where PR = 'Yes'",
+       x = "Year",
+       y = "Number of Matches") +
+  theme_minimal() +
+  theme(plot.title = element_text(face = "bold", size = 14),
+        axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+It seems that the quality on PR data is now better then before.
+
+
+### Changes in the "games" variable 
+
+2 changes: 
+
+- Before : if there was a tie-break during the match, the variable "games" was equal to NA. Now having a tie-break during a match count for one game. No NA anymore when a match was played
+
+- Before : when RET in the score, it took only the games from the set before the RET (For example if it was 6-0 3-0 RET then it counted as 6). Now, with the same example, it counts as 9 as the 3 games in the second set were played and counted.
+
+
+```{r}
+data_GS <- data_GS %>%
+  mutate(
+    # Step 1: Delete parentheses and the tiebreak points inside them
+    clean_score = str_remove_all(score, "\\([^)]+\\)"),
+    
+    # Step 2: Extract the numbers that are left over
+    game_numbers = str_extract_all(clean_score, "\\d+"),
+    
+    # Step 3: Convert to numbers and sum them up
+    games = sapply(game_numbers, function(x) {
+      # If there are no numbers at all (like "W/O" or missing data), return NA
+      if (length(x) == 0 || all(is.na(x))) {
+        return(NA)
+      }
+      # Otherwise, sum up the extracted numbers
+      sum(as.numeric(x), na.rm = TRUE)
+    })
+  ) %>%
+  # Step 4: Delete the temporary calculation columns to keep your database clean
+  dplyr::select(-clean_score, -game_numbers)
+```
+
+
+# G1: Ranking well assigned
+
+We aim to assess whether the ranking assigned to WTA PR players upon their return in Grand Slam is appropriate.
+
+Finally, we decided not to remove matches in which both players had the same entry 
+type (n = `r with(data, sum(winner_entry == loser_entry))`), as these matches provide 
+valuable information regarding the influence of ranking on match outcomes. The final 
+sample consists of **`r nrow(data_GS)`** matches.
+
+
+```{r}
+data1 <- data_GS
+```
+
+### EDA
+
+```{r}
+# We have the median [Q1, Q3] format for Games, Age, and Rank
+res_data <- compareGroups(~ surface +
+                            gs_tournament +
+                            round +
+                            round_level +
+                            match_outcome + 
+                            winner_entry + 
+                            loser_entry + 
+                            PR + 
+                            games + 
+                            dif_age + 
+                            dif_rank, 
+                          data = data1,
+                          method = c(games = 2, dif_age = 2, dif_rank = 2))
+
+# 2. Create the table
+# show.p.overall = FALSE removes the p-value column
+# hide.no = "No" hides the 'No' row for binary variables if desired
+tab_data <- createTable(res_data, show.p.overall = FALSE)
+
+# 3. Print the result
+print(tab_data)
+```
+Some little commentaries: matches seems to be almost equally distribute (2 grand slams on hard, 51.8%). Same remark for the rounds. 1.39% of all the matches was not complete. We only have few Alternate and Lucky Loser players in the database (<1%). This may be a problem. The median difference of rank is -28 rank which means that matches are often unbalanced according to ranks.
+
+
+
+## 1st approach: Bradley-Terry model
+
+The objective is to compare the different categories of entry players in the database on winning matches.
+
+### Aggregate data
+
+First, we must aggregate data before applying the Bradley Terry model.
+
+In the resulting database, some changes were made so every match up can be seen, even if there is no match up (0 match played between 2 categories of entry player).
+
+Remark: The database contains NO Special Exempt player.
+
+```{r}
+LEV <- c('Direct Entry','Alternate','Lucky Loser','Protected Ranking',
+         'Qualifier','Wild Card')
+
+results <- data1 %>%
+  mutate(winner_entry = factor(winner_entry, levels = LEV),
+         loser_entry = factor(loser_entry, levels = LEV)) %>%
+  # Count, telling it NOT to drop combinations with zero wins
+  count(winner_entry, loser_entry, name = "wins", .drop = FALSE)
+
+# Count victories
+data_bt <- results %>% 
+  rename(player1 = winner_entry,
+         player2 = loser_entry,
+         win1 = wins) %>%
+  full_join(results %>% 
+      rename(player1 = loser_entry,
+             player2 = winner_entry,
+             win2 = wins),
+    by = c("player1", "player2")
+  ) %>%
+  mutate(
+    win1 = ifelse(is.na(win1), 0, win1),
+    win2 = ifelse(is.na(win2), 0, win2)
+  )
+
+# 3. Remove mirror duplicates (Fixed for factors)
+data_bt <- data_bt %>%
+  filter(as.character(player1) < as.character(player2)) %>% 
+  mutate(player1 = factor(player1, levels = LEV),
+         player2 = factor(player2, levels = LEV))
+```
+
+### Fitting the raw BT model
+
+The model indicates that the probability of winning for direct entry players is 
+higher than for any other entry type.
+
+The model perform well, only one category is not statistically significant: Alternate players. The Null deviance model is 502.702 and drop to 13.755 with the Residual deviance. The model explains a huge portion of why players win or lose.
+
+Knowing the entry status of a WTA player in a Grand Slam tournament is a relatively good predictor to predict the win or the lose.
+
+```{r}
+raw_bt_model <- BTm(
+  cbind(win1, win2),
+  player1,
+  player2,
+  data = data_bt
+)
+
+summary(raw_bt_model)
+BTabilities(raw_bt_model)
+```
+
+The probability of a `Protected ranking` (PR) player beating a `Direct Entry` (DE) player is:
+
+$P(PR>DE)=\frac{e^-0.4943871}{e^-0.4943871 + e^0} \approx 0.38$.
+
+We can calculate the probability for each pair of entry players:
+
+**Matrix plot**
+
+The next matrix shows the probability that the "row player" wins the "column player" based with the Bradley Terry model.
+
+
+```{r}
+
+BTa <- BTabilities(raw_bt_model)
+CAT <- rownames(BTa)
+nCAT <- length(CAT)
+
+# Create an empty square matrix
+MP <- matrix(NA, ncol = nCAT, nrow = nCAT)
+colnames(MP) <- rownames(MP) <- CAT 
+
+# Loop through every combination
+for(i in 1:nCAT){
+  for(j in 1:nCAT){
+    player1_ab <- BTa[i,1]
+    player2_ab <- BTa[j,1]
+    
+    # Calculate Probabilities
+    p_win_1_to_2 <- exp(player1_ab) / (exp(player1_ab) + exp(player2_ab))
+    p_win_2_to_1 <- 1 - p_win_1_to_2 
+    
+    # Fill the matrix
+    MP[i,j] <- p_win_1_to_2
+    MP[j,i] <- p_win_2_to_1
+  }
+}
+
+# Plot the Heatmap
+pheatmap(MP,
+         color = colorRampPalette(c("blue", "white", "red"))(100),
+         cluster_rows = FALSE,  # Keeps them in alphabetical/factor order
+         cluster_cols = FALSE,  
+         display_numbers = TRUE,
+         main = "WTA Win Probabilities Matrix") # Added a nice title!
+```
+
+**Matrix plot with 95% CI**
+
+The next matrix shows the probability and the 95% CI where the "column type of entry player" wins the "row type of entry player" based with the Bradley Terry model.
+
+```{r}
+bt_prob_ci <- function(model, ref) {
+  
+  # coeficientes y matriz var-cov
+  coefs <- coef(model)
+  V <- vcov(model)
+  
+  # add refernce with value zero
+  all_players <- c(ref, names(coefs))
+  theta <- c(0, coefs)
+  names(theta) <- all_players
+  
+  # expand matrix de var-cov including reference  
+  V_full <- matrix(0, length(theta), length(theta))
+  rownames(V_full) <- colnames(V_full) <- all_players
+  
+  # fill existent submatrix
+  V_full[names(coefs), names(coefs)] <- V
+  
+  # create results
+  res <- expand.grid(i = all_players, j = all_players)
+  
+  res$prob  <- NA
+  res$lower <- NA
+  res$upper <- NA
+  
+  for (k in 1:nrow(res)) {
+    
+    i <- res$i[k]
+    j <- res$j[k]
+    
+    # diferencia
+    eta <- theta[i] - theta[j]
+    
+    # varianza
+    var_eta <- V_full[i,i] + V_full[j,j] - 2 * V_full[i,j]
+    se_eta <- sqrt(var_eta)
+    
+    # IC en logit
+    lower_eta <- eta - 1.96 * se_eta
+    upper_eta <- eta + 1.96 * se_eta
+    
+    # transformar a probabilidad
+    res$prob[k]  <- plogis(eta)
+    res$lower[k] <- plogis(lower_eta)
+    res$upper[k] <- plogis(upper_eta)
+  }
+  
+  colnames(res)[1:2] <- c('player1','player2')
+  res$player1 <- gsub(pattern = '..',replacement = '',res$player1,fixed = TRUE)
+  res$player2 <- gsub(pattern = '..',replacement = '',res$player2,fixed = TRUE)
+  
+  return(res)
+}
+
+res <- bt_prob_ci(raw_bt_model, ref='Direct Entry')
+
+# 1. Create a dictionary to map full names to abbreviations
+abbr_map <- c(
+  "Alternate"         = "A",
+  "Direct Entry"      = "DE",
+  "Lucky Loser"       = "LL",
+  "Protected Ranking" = "PR",
+  "Qualifier"         = "Q",
+  "Wild Card"         = "WC"
+)
+
+# Apply the abbreviations to player1 (which will be our x-axis)
+res <- res %>%
+  mutate(player1_abbr = abbr_map[player1])
+
+# 2. Generate the Publication-Ready Plot
+gg_matrix <- ggplot(res, aes(x = player1_abbr, y = player2, fill = prob)) +
+  # Add crisp white borders around each tile
+  geom_tile(color = "white", linewidth = 0.5) +
+  
+  # Add the text, with dynamic color for readability
+  geom_text(
+    aes(
+      label = sprintf("%.2f\n[%.2f, %.2f]", prob, lower, upper),
+      # If probability is extreme (<0.25 or >0.75), return TRUE (for white text)
+      color = prob < 0.25 | prob > 0.75 
+    ),
+    size = 3.5,
+    lineheight = 0.9,       # Brings the CI bracket slightly closer to the probability
+    show.legend = FALSE     # Prevents an ugly "a" from appearing in the legend
+  ) +
+  # Apply the dynamic text colors (TRUE = white, FALSE = black)
+  scale_color_manual(values = c("FALSE" = "black", "TRUE" = "white")) +
+  
+  # Use a publication-standard Red-Blue palette
+  scale_fill_distiller(
+    palette = "RdBu", 
+    direction = 1, 
+    limits = c(0, 1),
+    name = "Estimated Win Probability"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.title = element_blank(),
+    axis.text = element_text(face = "bold", size = 11),
+    # Remove the standard grid lines since we have white tile borders
+    panel.grid = element_blank(), 
+    
+    # Legend improvements: Move to bottom, flat, and LEFT ALIGNED
+    legend.position = "bottom",
+    legend.justification = "left",
+     legend.box.margin = margin(l = -60, t = 10), 
+    legend.key.width = unit(2.5, "cm"),
+    legend.key.height = unit(0.5, "cm"),
+    legend.title = element_text(face = "bold", size = 10)
+  )
+
+
+# 3. Save the plot
+ggsave("matrix_BTm.png", plot = gg_matrix, width = 8, height = 6.5, dpi = 300)
+```
+
+The data shows a clear hierarchy in how Protected Ranking (PR) players perform against other entry types. PR players consistently defeat lower-ranked categories but Alternate, showing strong win probabilities against Lucky Losers (0.64), Wild Cards (0.59) and Qualifiers (0.54) players. However, the match up against Alternate is nearly a coin toss at 0.49. But we  have to keep in mind that the Alternate category was not statistically significant. This might be due to small sample sizes.
+
+At the top of the hierarchy, Direct Entry players clearly dominate PR players, holding them to a win probability of just 0.38.
+
+In conclusion, PR players perform well against most of the categories but Direct Entry players (where they lose most of the time, 62% to be exact) and Alternate players (where it is a nearly a coin toss). We can illustrate this with the Forest plot below.
+
+
+**Forest plot**
+
+```{r warning=FALSE}
+BT_abb <- as.data.frame(BTabilities(raw_bt_model))
+d_abbilities <- data.frame(name= rownames(BT_abb)[-1],
+                           est = BT_abb$ability[-1],
+                           ll  = BT_abb$ability[-1] - qnorm(0.975) * BT_abb$s.e.[-1],
+                           ul  = BT_abb$ability[-1] + qnorm(0.975) * BT_abb$s.e.[-1])
+
+gg <- ggplot(d_abbilities, aes(y = name, x = est, xmin = ll, xmax = ul)) +
+  geom_pointrange() +
+  geom_vline(xintercept = 0, linetype = "dashed", color = "darkblue") +
+  # scale_x_continuous(trans='log',limits = c(0.5,2)) +
+  theme_minimal() +
+  theme(axis.text.y = element_text(size = 12), axis.title = element_text(size = 14))
+
+
+gg_updated <- gg + 
+  labs(
+    x = "Estimated Relative Ability (Raw)", 
+    y = "Entry Category"
+  ) +
+  theme(
+    plot.title = element_blank(),    
+    plot.subtitle = element_blank(),
+    plot.caption = element_blank(), 
+    axis.title.x = element_text(size = 12, face = "bold", margin = margin(t = 10)),
+    axis.title.y = element_text(size = 12, face = "bold", margin = margin(r = 10)),
+    axis.text = element_text(size = 11)
+  )
+
+ggsave("raw_abilities.png", plot = gg_updated, device = "tiff", 
+       width = 8, height = 4.5, dpi = 300)
+print(gg_updated)
+```
+
+You can see on the graphic how the standard error is significant for both Alternate and Lucky Loser players.
+
+However, these probabilities don't take into account the ranking of player categories, that is what we are now trying to do.
+
+##  Fitting the adjusted BT model with rank (first approach)
+
+```{r}
+# Alloocate random labels and create new variables
+set.seed(12345)
+data1 <- data1 %>% 
+  mutate(who_wins      = sample(c('A','B'),nrow(data1),rep=TRUE)) %>% 
+  mutate(rank_player_A = if_else(who_wins=="A",winner_rank,loser_rank)) %>% 
+  mutate(rank_player_B = if_else(who_wins=="B",winner_rank,loser_rank)) %>% 
+  mutate(dif_rank      = rank_player_B-rank_player_A) %>%  # Higher values --> better for A
+  mutate(dif_rank_log  = log(rank_player_B) - log(rank_player_A)) %>%  # Higher values --> better for A
+  mutate(win_A         = as.numeric(who_wins=='A'))  %>% 
+  mutate(win_B         = as.numeric(who_wins=='B'))  %>% 
+  mutate(entry_A0      = factor(if_else(win_A==1,winner_entry,loser_entry),levels=LEV))  %>%
+  mutate(entry_B0      = factor(if_else(win_B==1,winner_entry,loser_entry),levels=LEV))  %>%
+  mutate(entry_A       = factor(if_else(entry_A0 == "Protected Ranking",'PR','NON-PR'))) %>% 
+  mutate(entry_B       = factor(if_else(entry_B0 == "Protected Ranking",'PR','NON-PR'))) 
+# data1_complete <- data1 %>% 
+#   filter(complete.cases(dif_rank)) %>% 
+#   mutate(dif_rank_sc=dif_rank/100) # For convergence
+```
+
+I did not work so the code was not include in this .Rmd file.
+
+## 2nd approach: Logistic regression (two different models)
+
+**Conclusion of the "2nd approch"** :
+
+In the final iteration, we chose an additive structure (Parallel Lines) rather than an interaction model. This assumes that while the "shape" of the win-probability curve is consistent across the tour, players entering via a Protected Ranking (PR) possess a constant, significant shift in their baseline odds of winning. This model achieved the lowest AIC (7332.6), indicating the best balance of complexity and predictive power.
+
+
+- **Model 1**. We have fitted a model with outcome Y `A wins` and the difference in ranks (`Rank A-Rank B`) as the explanatory variable to assess the influence of the ranking on winning.
+
+- **Model 2**. Additive Logistic Regression with Natural Splines: To accurately capture the relationship between ranking differences and match outcomes, we utilized a Generalized Linear Model (GLM) from the Binomial family. Recognizing that the advantage of a higher ranking is not strictly linear—where the impact of a rank gap often diminishes at extreme values—we implemented a Natural Spline (df=3) for the dif_rank variable.
+
+
+### Model 1: Proving that dif_rank is statistically significant.
+```{r}
+# Aggregate data
+data_agg <- aggregate(cbind(pos=win_A, neg=1-win_A) ~ dif_rank, data=data1, sum)
+
+# Step 2
+mod_win_0 <- glm(cbind(pos, neg) ~ dif_rank, data_agg, family=binomial)
+summary(mod_win_0)
+
+# Check the model
+residualPlot(mod_win_0,ylim=c(-3,3))
+
+```
+A few points to note regarding this approach:
+
+-First, the residual plot confirms that "dif_rank" has a strong predictable relationship with winning. In fact, the magenta line stays almost always near to 0 across the entire range of rank differences.
+
+- "dif_rank" is highly statistically significant in the logistic regression (p-value <2e-16). The coefficient of "dif_rank" is 6.469e-03 which is positive. It confirms that as Player A's rank advantage gets bigger, their probability of winning goes up.
+
+- Example with 100 rank differences: $$\text{Log-Odds} = (-9.181 \times 10^{-4}) + (6.469 \times 10^{-3} \times 100)= 0.64598$$
+
+$$P = \frac{e^{0.646}}{1 + e^{0.646}}  = 0.656$$
+So, if Player A is exactly 100 rank spots better than Player B, player A has a roughly 65.6% to  win the match against Player B.
+
+For this baseline model, the rank variable has an affect on winning.
+
+Let's try a model adding the PR variable to see if PR players over perform their ranking.
+
+
+
+### Model 2 (first try, not the best model but easy to explain)
+
+Try to lighten that there is a link between the difference of rank and being a PR or a Non PR WTA player using a linear regression with interaction.
+
+The model: $$\text{Log-Odds(Win)} = \beta_0 + \beta_1(\text{dif_rank}) + \beta_2(\text{entryA}) + \beta_3(\text{dif_rank} \times \text{entry_A})$$
+
+
+
+```{r}
+
+# Aggregate data
+data_agg2 <- aggregate(cbind(pos=win_A, neg=1-win_A) ~ dif_rank + entry_A, data=data1, sum)
+
+# Step 3
+mod_win_1 <- glm(cbind(pos, neg)~dif_rank*entry_A, data_agg2, family=binomial)
+summary(mod_win_1)
+
+# Check the model
+residualPlots(mod_win_1, ylim=c(-3,3))
+
+
+# mod_win_1 <- glm(win_A~dif_rank*entry_A, data1, family=binomial)
+# summary(mod_win_1)
+```
+The residual analysis does not validates the model (i.e p.value < 0.05) with the statistical test but if we look at the graphic, the curve seems to be a straight line around 0 so the model could be confirmed. 
+
+It seems that if we have two players with the same rank, being a PR player does not give a statistical different chance of winning compared to a normal player.
+
+As it was said earlier, the rank difference is statistically significant, meaning that having a better rank increase your chance of victory in this case.
+
+The interaction is statistically significant, as soon as the ranks start to differ, the two groups behave totally differently.
+
+For standard entries, the ranking gap is a powerful and reliable predictor of success, where a better rank significantly increases the probability of winning. However, for players using a Protected Ranking, this relationship almost entirely breaks down, as the significant negative interaction term flattens the "rank effect." This suggests that PR players are rank-insensitive, meaning their current standing is a poor indicator of their actual competitive level. PR players match outcomes is significantly less predictable than non PR player matches.
+
+
+Trying to make the same plot as the other article:
+
+```{r}
+# 1. Create a prediction data frame
+# We create a range of ranking differences (e.g., from the min to max in your data)
+plot_data <- expand.grid(
+  dif_rank = seq(-500, 500, length.out = 200),
+  entry_A = unique(data_agg2$entry_A)
+)
+
+
+# 2. Predict probabilities and Standard Errors
+# type = "link" gives log-odds (better for calculating CI), then we transform to "response"
+preds <- predict(mod_win_1, newdata = plot_data, type = "link", se.fit = TRUE)
+
+# 3. Calculate the probabilities, lower CI, and upper CI
+plot_data <- plot_data %>%
+  mutate(
+    fit_link = preds$fit,
+    se_link = preds$se.fit,
+    # Convert log-odds to probability: exp(logit)/(1+exp(logit))
+    prob = exp(fit_link) / (1 + exp(fit_link)),
+    lower = exp(fit_link - 1.96 * se_link) / (1 + exp(fit_link - 1.96 * se_link)),
+    upper = exp(fit_link + 1.96 * se_link) / (1 + exp(fit_link + 1.96 * se_link))
+  )
+
+
+
+# 4. Generate the Plot
+gg_win_prob <- ggplot(plot_data, aes(x = dif_rank, y = prob, color = entry_A, fill = entry_A)) +
+  # Confidence interval ribbons
+  geom_ribbon(aes(ymin = lower, ymax = upper), alpha = 0.2, color = NA) +
+  geom_line(linewidth = 1) + 
+  # Reference lines
+  geom_vline(xintercept = 0, linetype = "dotted", color = "gray70") +
+  geom_hline(yintercept = 0.5, linetype = "dashed", color = "gray50") +
+  # Custom colors
+  scale_color_manual(values = c("PR" = "#D55", "NON-PR" = "#0072B2")) +
+  scale_fill_manual(values = c("PR" = "#D55", "NON-PR" = "#0072B2")) +
+  # Labels (Titles removed so Overleaf handles them)
+  labs(
+    x = "Ranking Advantage (Rank of Player B - Rank of Player A)",
+    y = "Probability of Player A Winning",
+    color = "Entry Status",
+    fill = "Entry Status"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_blank(),
+    plot.subtitle = element_blank(),
+    axis.title.x = element_text(size = 12, face = "bold", margin = margin(t = 10)),
+    axis.title.y = element_text(size = 12, face = "bold", margin = margin(r = 10)),
+    axis.text = element_text(size = 11),
+    legend.position = "bottom", # Moves the legend to the bottom
+    legend.title = element_text(face = "bold")
+  ) +
+  scale_y_continuous(labels = scales::percent, limits = c(0, 1))
+
+# 5. Save the plot with professional proportions
+ggsave("predicted_win_proba_by_rankingdiff.png", plot = gg_win_prob, width = 8, height = 5, dpi = 300)
+```
+
+
+4 other models has been tested to find non linear pattern with the difference of rank variable:
+
+-Model with a polynomial of degree 2, interaction term
+
+-Model with a polynomial of degree 3, interaction term
+
+-Model with a spline of degree 3, interaction term
+
+-Model with a spline of degree 3 without interaction term (best model found)
+
+
+# Polynomial model of degree 2, trying to fit a better model.
+
+```{r}
+mod_win_poly1 <- glm(cbind(pos, neg) ~ poly(dif_rank, 2) * entry_A, 
+                    data = data_agg2, family = binomial)
+summary(mod_win_poly1)
+```
+# Polynomial model of degree 3
+
+```{r}
+mod_win_poly2 <- glm(cbind(pos, neg) ~ poly(dif_rank, 3) * entry_A, 
+                    data = data_agg2, family = binomial)
+summary(mod_win_poly2)
+```
+
+
+
+# Model with splines, df = 3 and interaction term (best model ?)
+Model with splines = 3, interaction term
+
+
+```{r}
+
+mod_win_spline1 <- glm(cbind(pos, neg) ~ ns(dif_rank, df = 3) * entry_A, 
+                      data = data_agg2, family = binomial)
+summary(mod_win_spline1)
+```
+Trying to plot the results
+
+```{r}
+
+# 1. Create a prediction data frame
+# We use the range from your actual data
+plot_data_spline <- expand.grid(
+  dif_rank = seq(-500, 500, length.out = 200), # Increased to 200 for smoother curves
+  entry_A = factor(unique(data_agg2$entry_A))
+)
+
+# 2. Predict probabilities and Standard Errors
+# Using the spline model: mod_win_spline1
+preds_spline <- predict(mod_win_spline1, newdata = plot_data_spline, type = "link", se.fit = TRUE)
+
+plot_data_spline <- plot_data_spline %>%
+  mutate(
+    fit_link = preds_spline$fit,
+    se_link = preds_spline$se.fit,
+    # Inverse logit transformation to get probabilities
+    prob = 1 / (1 + exp(-fit_link)),
+    lower = 1 / (1 + exp(-(fit_link - 1.96 * se_link))),
+    upper = 1 / (1 + exp(-(fit_link + 1.96 * se_link)))
+  )
+
+# 3. Create the Plot
+gg_win_prob_spline <- ggplot(plot_data_spline, aes(x = dif_rank, y = prob, color = entry_A, fill = entry_A)) +
+  # Confidence ribbons
+  geom_ribbon(aes(ymin = lower, ymax = upper), alpha = 0.2, color = NA) +
+  # Prediction lines
+  geom_line(linewidth = 1) + 
+  # Reference lines
+  geom_vline(xintercept = 0, linetype = "dotted", color = "gray70") +
+  geom_hline(yintercept = 0.5, linetype = "dashed", color = "gray50") +
+  # Colors
+  scale_color_manual(values = c("PR" = "#D55", "NON-PR" = "#0072B2")) +
+  scale_fill_manual(values = c("PR" = "#D55", "NON-PR" = "#0072B2")) +
+  # Labels
+  labs(
+    x = "Ranking Advantage (Rank of Player B - Rank of Player A)",
+    y = "Probability of Player A Winning",
+    color = "Entry Status",
+    fill = "Entry Status"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_blank(),
+    plot.subtitle = element_blank(),
+    axis.title.x = element_text(size = 12, face = "bold", margin = margin(t = 10)),
+    axis.title.y = element_text(size = 12, face = "bold", margin = margin(r = 10)),
+    axis.text = element_text(size = 11),
+    legend.position = "bottom", # Moves the legend to the bottom
+    legend.title = element_text(face = "bold")
+  ) +
+  scale_y_continuous(labels = scales::percent, limits = c(0, 1))
+
+# 4. Save the plot with professional proportions
+ggsave("predictedwinprobspline.png", plot = gg_win_prob_spline, width = 8, height = 5, dpi = 300)
+```
+
+
+
+
+# Model with splines, df = 3, no interaction term
+
+
+```{r}
+mod_win_spline2 <- glm(cbind(pos, neg) ~ ns(dif_rank, df = 3
+                                        ) + entry_A, 
+                     family = binomial, data = data_agg2)
+
+summary(mod_win_spline2)
+
+```
+According to the AIC criteria, this model seems to be one of the better (AIC = 3576.2)
+
+The fact that all the ns lines and entry_APR have a p.value < 0.05 prove that the complexity of the data is captured by the model. 
+
+It seems that with this model, being a PR player means that they win significantly more often than non PR player with the exact same rank. 
+
+- Example with 0 rank difference between a non PR and a PR WTA player:
+
+Let's find the spline in 0: 
+
+```{r}
+my_spline <- ns(data_agg2$dif_rank, df = 3)
+
+predict(my_spline, newx = 0)
+```
+$$\text{Log-Odds} = 2.2840 + (6.3521 \times ns_1(0)) - (9.0115 \times ns_2(0)) - (3.3218 \times ns_3(0)) + (0.8761 \times 1) $$
+$$= 2.2840 + 6.3521 * 0.2406562 - 9.0115 * 0.5293083 + 3.3218 * 0.2883111 + 0.8761 = 0.8766 $$
+
+$$P = \frac{e^{0.8766}}{1 + e^{0.8766}} \approx{0.706}$$
+
+**Interpretation**:
+
+-If a PR player plays against a tour average player with the exact same rank, the model dictates that the PR player has a 70.6% chance of winning the match.
+
+-$OR_{PR}=e^{0.876}\approx 2.4013$
+
+It indicates that the odds of a PR player winning is 2.4 times higher than odds of winning against a tour average player with the same rank.
+
+
+-For instance, let's see a difference of 100 positions in the ranking:
+
+```{r}
+predict(my_spline, newx = 100)
+```
+$$\text{Baseline(100)} = 2.2840 + (6.3521 \times 0.3442697) - (9.0115 \times 0.4879198) - (3.3218 \times -0.2539139) = 0.9174$$
+So: $$P_{\text{Non-PR}} = \frac{e^{0.9174}}{1 + e^{0.9174}} \approx \mathbf{71.45\%}$$
+
+and $$P_{\text{PR}} = \frac{e^{0.9174+0.8761}}{1 + e^{0.9174+0.8761}} \approx \mathbf{85.74\%}$$
+
+With 100 rank difference, the non PR player has a 71.45% of winning.
+
+With 100 rank difference, the PR player has a 85.74% of winning.
+
+The ranking difference favors both non PR and PR players.
+
+```{r}
+plot(allEffects(mod_win_spline2))
+plot(allEffects(mod_win_1))
+
+```
+
+```{r}
+dif_rank_0 = seq(-1000,1000,5)
+d_plot_pred <- data.frame(dif_rank=rep(dif_rank_0,2)) # Ranking differences for making predictions
+d_plot_pred$type <- c(rep('PR',    length(dif_rank_0)),
+                      rep('NON-PR',length(dif_rank_0)))
+d_plot_pred$pred <- c(predict(mod_win_spline2, data.frame(dif_rank=dif_rank_0, entry_A='PR'),     type='response'),
+                      predict(mod_win_spline2, data.frame(dif_rank=dif_rank_0, entry_A='NON-PR'), type='response'))
+ggplot(d_plot_pred, aes(x = dif_rank, y = pred, colour = type)) + 
+  geom_line(linewidth = 1) +
+  scale_y_continuous(limits = c(0, 1), 
+                     breaks = c(0, 0.25, 0.5, 0.75, 1)) +
+  xlab('Ranking difference') + ylab('Probability of winning') +
+  theme_minimal() +
+  theme(legend.title = element_blank(),
+        legend.position = "bottom") 
+```
+
+While the model is highly accurate within the standard ranking range (+/- 500 positions), we observe some boundary instability at the extreme tails (abs[dif_rank] > 500). This is a known characteristic of Spline interpolation in regions with low data density, where the curve becomes sensitive to a small number of outlier matches.
+
+
+# G2: Factors associated to victories in PR
+
+## Dataset 
+
+We have to build a PR players database to look at Goals 2 and 3.
+
+```{r}
+PR_summary <- data_GS %>%
+  group_by(year) %>%
+  summarise(count = sum(PR == "Yes"))
+
+# 2. Create the bar chart
+ggplot(PR_summary, aes(x = year, y = count)) +
+  geom_col(fill = "skyblue", color = "black") + 
+  # Force the x-axis to show every 2 years specifically
+  scale_x_continuous(breaks = seq(2000, 2024, by = 2), limits = c(1999.5, 2024.5)) + 
+  scale_y_continuous(breaks = seq(0, 100, by = 10), limits = c(0, 100.5))+
+  labs(title = "Number of Matches Played with a Protected Ranking (2000–2024)",
+       subtitle = "Displaying total match count per year where PR = 'Yes'",
+       x = "Year",
+       y = "Number of Matches") +
+  theme_minimal() +
+  theme(plot.title = element_text(face = "bold", size = 14),
+        axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+
+
+```{r}
+data_PR <- data_PR %>%
+  mutate(dif_age_PR    = if_else(PRW==1, winner_age-loser_age,   loser_age-winner_age),
+         dif_rank_PR   = if_else(PRW==1, winner_rank-loser_rank, loser_rank-winner_rank), 
+         PR_hand       = if_else(PRW==1, winner_hand,loser_hand),
+         non_PR_hand   = if_else(PRW==1, loser_hand, winner_hand),
+         surface       = factor(surface,      levels = c("Grass","Clay","Hard")),
+         adversary_entry = if_else(PRW == 1, loser_entry, winner_entry))
+data_PR$PR_hand <- factor(data_PR$PR_hand)
+data_PR$non_PR_hand <- factor(data_PR$non_PR_hand)
+```
+
+
+- Difference with ATP database: deleted "Best of", "Tourney_level" and put "games"
+- Creation of a new column similar to surface but for the 4 grand slams as two of the 4 are on hard court, if we distingues them maybe there will be some change.
+
+
+```{r}
+## Select complete cases of relevant variables for goal 2
+d2.0 <- data_PR[,c("year", "surface", "PR_hand", "non_PR_hand",
+                 "round_level", "dif_age_PR", "dif_rank_PR", "PRW","PRL", "games", "gs_tournament")]
+d2 <- d2.0[complete.cases(d2.0),]
+```
+
+## EDA
+
+```{r warning=FALSE}
+# Create a temporary dataset that excludes the 5 mutual PR matches
+d2.0_clean <- d2.0 %>%
+  filter(!(PRW == 1 & PRL == 1)) # Adjust these variable names to match your actual columns!
+
+# Run your exact same code on the clean dataset
+res_win <- compareGroups(PRW ~  surface +
+                                gs_tournament +
+                                PR_hand +
+                                round_level +
+                                non_PR_hand +
+                                games + dif_age_PR +
+                                dif_rank_PR ,
+                                data = d2.0_clean,
+                                method = c(games = 2, dif_age_PR = 2, dif_rank_PR = 2))
+
+tab_win <- createTable(res_win, show.p.overall = FALSE)
+print(tab_win)
+
+```
+```{r}
+
+
+# Calculate the exact overall Median and IQR for your three variables
+overall_stats <- d2.0_clean %>%
+  summarise(
+    # Games Played
+    games_med = median(games, na.rm = TRUE),
+    games_iqr = paste0("[", quantile(games, 0.25, na.rm = TRUE), "; ", 
+                            quantile(games, 0.75, na.rm = TRUE), "]"),
+    
+    # Age Difference
+    age_med = median(dif_age_PR, na.rm = TRUE),
+    age_iqr = paste0("[", quantile(dif_age_PR, 0.25, na.rm = TRUE), "; ", 
+                           quantile(dif_age_PR, 0.75, na.rm = TRUE), "]"),
+    
+    # Ranking Difference
+    rank_med = median(dif_rank_PR, na.rm = TRUE),
+    rank_iqr = paste0("[", quantile(dif_rank_PR, 0.25, na.rm = TRUE), "; ", 
+                            quantile(dif_rank_PR, 0.75, na.rm = TRUE), "]")
+  )
+
+print(overall_stats)
+
+```
+
+
+Finding the right number of tournament played and apply the IC formula
+
+```{r}
+
+# 1. Define Draw Type and Unique Tournament Units
+# We assume 'round' contains "Q" for qualifying rounds (Q1, Q2, Q3)
+data_tourney <- data_GS %>%
+  mutate(
+    # Normalize the Dubai Qualifying name to match the standard Australian Open name
+    tourney_name_norm = ifelse(str_detect(tourney_name_norm, "Dubai Aus Open Qualies"), 
+                               "Australian Open", 
+                               tourney_name_norm),
+    
+    # Precise draw labeling: Q1, Q2, Q3 are Qualifying; QF remains Main
+    draw_type = ifelse(round %in% c("Q1", "Q2", "Q3"), "Qualifying", "Main"),
+    
+    # Create the unique ID
+    tourney_unit_id = paste(year, tourney_name_norm, draw_type)
+  )
+
+# 2. Count Total Unique Tournament-Draw Units
+total_units <- data_tourney %>% 
+  summarise(n_total = n_distinct(tourney_unit_id)) %>% 
+  pull(n_total)
+
+# 3. Identify Units with at least one PR player and count PR matches per unit
+pr_summary <- data_tourney %>%
+  group_by(tourney_unit_id, year, tourney_name, draw_type) %>%
+  summarise(
+    has_PR = any(PR == "Yes", na.rm = TRUE),
+    pr_match_count = sum(PR == "Yes", na.rm = TRUE),
+    .groups = "drop"
+  )
+
+# 1. Create the summary (1 row per tournament)
+pr_summary_plot <- data_tourney %>%
+  group_by(tourney_unit_id) %>%
+  summarise(
+    pr_match_count = sum(PR == "Yes", na.rm = TRUE),
+    .groups = "drop"
+  )
+
+# 2. Create a FREQUENCY table (How many tournaments have X matches?)
+# This is the "Truth Table"
+freq_table <- pr_summary_plot %>%
+  group_by(pr_match_count) %>%
+  summarise(n_tournaments = n(), .groups = "drop")
+
+
+# 3. Generate the Publication-Ready Plot
+gg_pr_dist <- ggplot(freq_table, aes(x = pr_match_count, y = n_tournaments)) +
+  # Use the standard professional blue with crisp black borders
+  geom_col(fill = "#0072B2", color = "black", width = 0.7, linewidth = 0.4) + 
+  # X and Y scales
+  scale_x_continuous(breaks = seq(0, max(freq_table$pr_match_count), by = 1)) +
+  scale_y_continuous(breaks = seq(0, 50, by = 5)) +
+  labs(
+    x = "Number of PR Matches in Tournament",
+    y = "Number of Tournaments"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_blank(),
+    plot.subtitle = element_blank(),
+    axis.title.x = element_text(size = 12, face = "bold", margin = margin(t = 10)),
+    axis.title.y = element_text(size = 12, face = "bold", margin = margin(r = 10)),
+    axis.text = element_text(size = 11),
+    panel.grid.minor = element_blank() # Removes minor grid lines for a cleaner background
+  )
+
+# 4. Save the plot
+ggsave("PRmatchespertournament.png", plot = gg_pr_dist, width = 8, height = 5, dpi = 300)
+```
+
+Data for the IP part of the result with gs_tournament as the ref category
+
+```{r}
+
+# 1. Prepare Tournament Unit Data
+pr_incidence_data <- data_tourney %>%
+  group_by(tourney_unit_id, gs_tournament, draw_type) %>%
+  summarise(has_PR = any(PR == "Yes", na.rm = TRUE), .groups = "drop")
+
+# 2. Overall Incidence
+total_n <- nrow(pr_incidence_data)
+success_n <- sum(pr_incidence_data$has_PR)
+overall_ip <- binom.confint(success_n, total_n, method = "wilson")
+
+# 3. Stratified by Surface
+surface_stats <- pr_incidence_data %>%
+  group_by(gs_tournament) %>%
+  summarise(
+    n = n(),
+    x = sum(has_PR),
+    ip = (x / n) * 100,
+    lower = binom.confint(x, n, method = "wilson")$lower * 100,
+    upper = binom.confint(x, n, method = "wilson")$upper * 100
+  )
+
+print(overall_ip)
+print(surface_stats)
+```
+
+Data for the ICR part:
+
+```{r}
+# --- Data from your analysis ---
+# Roland Garros (Reference): 41 successes / 50 total
+# US Open: 40 successes / 49 total
+# Australian Open: 37 successes / 50 total
+# Wimbledon: 32 successes / 47 total
+
+# 1. US Open vs Roland Garros
+rr_uso <- riskratio(40, 41, 49, 50)
+rd_uso <- riskdifference(40, 41, 49, 50)
+
+# 2. Australian Open vs Roland Garros
+rr_ao <- riskratio(37, 41, 50, 50)
+rd_ao <- riskdifference(37, 41, 50, 50)
+
+# 3. Wimbledon vs Roland Garros
+rr_wim <- riskratio(32, 41, 47, 50)
+rd_wim <- riskdifference(32, 41, 47, 50)
+
+# Print results to extract CIR (risk ratio) and RD (risk difference)
+print(rr_uso); print(rd_uso)
+print(rr_ao);  print(rd_ao)
+print(rr_wim); print(rd_wim)
+```
+
+
+
+
+## Modeling part
+
+Logistic regression applied to the data (the variables are: year, surface, gs_tournament,PR_hand, games, non_PR_hand, round, dif_age_PR,dif_rank_PR). A stepwise selection was applied. 
+
+```{r}
+# 1. The "Null" model: Retirement ~ 1 (No predictors, just the average)
+mod_glm_null <- glm(PRW ~ 1, data = d2, family = binomial)
+
+# 2. The "Full" model: Retirement ~ . (Test every variable in d2)
+mod_glm_full <- glm(PRW ~ ., data = d2, family = binomial)
+
+# 3. Forward Stepwise Selection: Start at Null, move toward Full
+mod_glm1 <- stats::step(mod_glm_full, 
+                         direction = "both", trace = FALSE)
+
+# 4. View the final result
+summary(mod_glm1)
+
+
+```
+
+- The difference between this method and the other one above is the replacement of gs_tournament by the surface. There is almost no difference: AIC criteria is better for the surface model while the Residual deviance is better for the gs_tournament criteria.
+
+```{r}
+# Model with only rank, games, surface 
+mod_glm2 <- glm(PRW ~  dif_rank_PR + games + gs_tournament, 
+                     family = binomial, 
+                     data = d2)
+summary(mod_glm2)
+```
+
+- Remarks about mod_glm1 (variables: "are the surface"gs_tournament", "games" and "dif_rank"): The model is statistically significant for the games and dif_rank variables. It also seem like playing in RG and Wimbledon is significantly different than playing on a hard court like the Us Open or the Australian Open. There is not statistically difference between playing in the Australian Open and playing in the Us Open which is logic.
+
+
+- Interpretation really quick: A Protected Ranking player's best chance of winning is a long match, against a lower-ranked opponent on a tournament like Roland Garros or Wimbledon.
+
+## Validity of the choosen variables
+
+- No correlations between continuous variables, no problem of colinearity
+- No interactions detected at univariable level using an CART tree
+
+```{r}
+cor_data <- data_PR[, c("year", "dif_rank_PR", "games")]
+cor_matrix <- cor(cor_data, use = "complete.obs")
+kable(cor_matrix, digits=4)
+corrplot(cor_matrix, method = "shade", type = "lower")
+```
+
+```{r}
+d2_cart <- d2.0 %>%
+  filter(complete.cases(.)) %>%
+  mutate(across(where(is.character), as.factor)) %>%
+
+  mutate(PRW = as.factor(PRW))
+
+
+mod_ct <- ctree(PRW ~ ., data = d2_cart)
+plot(mod_ct)
+```
+
+### Second strategy to select the data: the bootstrap selection
+
+With 1000 bootstrap iterations, we have selected the variables with a percentage higher than 70%. 
+The only selected variable is the difference in rank between the PR player and the non-PR player and the number of games.The difference of age could be considered.The difference with the glm proposed before is that the "surface" or "gs_tournament" variable is not significant at all. 
+
+
+```{r}
+# To run only one time because it takes time
+# 1. Setup
+nboot <- 1000
+# Identify your predictors (all columns in d2 except PRW)
+pred_vars <- names(d2)[-which(names(d2) == "PRW")]
+# Create an empty matrix to store results (1000 rows x number of variables)
+matrix_sel <- matrix(0, nrow = nboot, ncol = length(pred_vars))
+colnames(matrix_sel) <- pred_vars
+
+# 2. The Bootstrap Loop
+set.seed(123) # For reproducibility
+for (i in 1:nboot) {
+  # Create a bootstrap sample (resample with replacement)
+  data_boot <- d2[sample(1:nrow(d2), replace = TRUE), ]
+  
+  # Fit a full model
+  full_mod <- glm(PRW ~ ., data = data_boot, family = binomial)
+  
+  # Perform Stepwise Selection (Direction = "both" is standard)
+  # trace=0 keeps the console clean
+  step_mod <- stepAIC(full_mod, direction = "both", trace = 0)
+  
+  # Record which variables were kept in this iteration
+  vars_kept <- names(coef(step_mod))
+  matrix_sel[i, which(pred_vars %in% vars_kept)] <- 1
+}
+
+# Optional: Save it so you don't have to run it again (it takes a minute)
+#save(matrix_sel, file = "matrix_sel.RData")
+```
+
+```{r}
+load('matrix_sel.RData')
+nboot <- 1000
+pred_vars <- names(d2)[-which(names(d2)=='PRW')]
+prop_var <- 100*apply(matrix_sel,2,sum)/nboot
+par(mar=c(5,10,5,1))
+co <- ifelse(sort(prop_var)>70,"darkgreen","grey")
+barplot(sort(prop_var),horiz=TRUE,las=1, xlab="% selected", col=co)
+sel_var <- pred_vars[which(prop_var>70)]
+form <- as.formula(paste('PRW ~',paste0(sel_var,collapse = '+')))
+mod_prw_2 <- glm(form, d2, family=binomial)
+summary(mod_prw_2)
+```
+
+```{r}
+# Model with only rank, games, surface 
+mod_glm3 <- glm(PRW ~  dif_rank_PR + games, 
+                     family = binomial, 
+                     data = d2)
+```
+
+
+### comparison of the 2 final models.
+
+```{r}
+final_mod_win1 <- mod_glm1
+summary(final_mod_win1)
+
+final_mod_win2 <- mod_glm3
+summary(final_mod_win2)
+```
+
+While a stability selection (1,000 bootstrap iterations) identified Ranking Difference and Games as the most consistent predictors, the final chosen model (AIC 880.08) also include Grand Slam Tournament. This variable improve a bit the model fit. It could be possible that the surface is the reason of this little upgrade. In the following section, we will take the model 1 as the best model (not the bootstrap selection). 
+
+
+**Forest plot**
+
+Next figure shows the Odds Ratios (OR) of winning the match by the PR player associated to:
+
+- An increase of 100 positions in the difference between the ranking position of the PR player and the rival.
+- Playing in the US Open.
+- Playing in Wimbledon.
+- Playing in the Australian Open.
+- Playing in Roland Garros.
+- An increase of 10 games in the total number of games played during the match..
+
+```{r}
+# 1. Tidy model (broom keeps the original std.error even when exponentiate = TRUE)
+model_win_summary <- tidy(final_mod_win1, conf.int = TRUE, exponentiate = TRUE)
+
+# 2. Safer Rescaling Logic
+model_win_summary <- model_win_summary %>%
+  mutate(
+    # Rank: multiplier 100
+    conf.low  = if_else(term == "dif_rank_PR", exp(-100 * (log(estimate) - 1.96 * std.error)), conf.low),
+    conf.high = if_else(term == "dif_rank_PR", exp(-100 * (log(estimate) + 1.96 * std.error)), conf.high),
+    estimate  = if_else(term == "dif_rank_PR", estimate^-100, estimate)
+  )
+
+# 3. Filter for specific terms and assign readable labels
+target_terms <- c("dif_rank_PR", "gs_tournamentroland garros", "gs_tournamentus open", "gs_tournamentwimbledon")
+vars <- c("Rank difference (+100)", "Playing at Roland Garros", "Playing at the US Open", "Playing at Wimbledon")
+
+plot_data <- model_win_summary %>%
+  filter(term %in% target_terms) %>%
+  mutate(term = factor(term, levels = target_terms, labels = vars))
+
+# 4. Generate the Publication-Ready Plot
+gg_or <- ggplot(plot_data, aes(y = term, x = estimate, xmin = conf.low, xmax = conf.high)) +
+  # The reference line in professional blue
+  geom_vline(xintercept = 1, linetype = "dashed", color = "#0072B2", linewidth = 0.8) +
+  # Make the points and error bars crisp and bold
+  geom_pointrange(fatten = 3, color = "black", linewidth = 0.8) + 
+  # Log scale for Odds Ratios (Best Practice), with explicit clean breaks
+  scale_x_log10(
+    breaks = c(0.5, 0.8, 1, 1.5, 2, 3, 4, 5),
+    labels = c("0.5", "0.8", "1.0", "1.5", "2.0", "3.0", "4.0", "5.0"),
+    limits = c(0.5, 5) # <--- This forces the axis to stretch from exactly 0.5 to 5.0
+  ) + 
+  theme_minimal() +
+  labs(
+    x = "Odds Ratio (Log Scale)",
+    y = NULL # Removes the unnecessary y-axis label since the categories are self-explanatory
+  ) +
+  theme(
+    plot.title = element_blank(),
+    plot.subtitle = element_blank(),
+    axis.title.x = element_text(size = 12, face = "bold", margin = margin(t = 10)),
+    axis.text.y = element_text(size = 11, face = "bold"),
+    axis.text.x = element_text(size = 11),
+    panel.grid.minor = element_blank() # Removes minor grid lines to make the plot cleaner
+  )
+
+# 5. Save the plot (No spaces in the filename!)
+ggsave("odds_ratios_PR_players.png", plot = gg_or, width = 8, height = 4, dpi = 300)
+```
+
+# G3: Retirements in Protected Ranking
+
+## EDA
+
+# In-Match Retirements Among PR Players:
+
+- Number of in-match retirements among PR players:
+n = 746 matches, 453 were lost by PR players, 5 of them were RET, 1 of them was W/O.
+Otherwise, 14 in total were match with a retirement, for a total of 1.9%.
+ 
+
+```{r}
+data_PR %>%
+  filter(loser_entry == "Protected Ranking") %>% 
+  count(match_outcome) %>%
+  mutate(Percentage = (n / sum(n)) * 100) %>%
+  rename(Outcome = match_outcome, Count = n)
+
+data_PR %>%
+  count(match_outcome) %>%
+  mutate(Percentage = (n / sum(n)) * 100) %>%
+  rename(Outcome = match_outcome, Count = n)
+```
+There was 5 retirements and 1 Walk Over among the PR players (2 categories = 1.3%) out of 453 matches lost by the PR player
+
+If we compare to every matches: 
+
+```{r}
+data_GS %>%
+  count(match_outcome) %>%
+  mutate(Percentage = (n / sum(n)) * 100) %>%
+  rename(Outcome = match_outcome, Count = n)
+```
+Global retirements is 1.4% (RET+W/O+UNK), a little more than matches including a PR player.
+
+
+# Trying to see if significant results among PR retirements players as stated in the study.
+
+```{r}
+# 1. Create the variable and subset (including round_level)
+data_PR$Retirement_PR <- data_PR$PRL == 1 & data_PR$match_outcome %in% c("Incomplete: RET", "Incomplete: W/O")
+
+d3.0 <- data_PR[,c("year", "surface", "gs_tournament", "PR_hand", "non_PR_hand",
+                   "round", "round_level", "dif_age_PR", "dif_rank_PR", "Retirement_PR", "games")]
+
+# 2. Convert to factor and KEEP the name consistent
+d3.0$Retirement <- factor(ifelse(d3.0$Retirement_PR, "Yes", "No"), levels = c("No", "Yes"))
+
+# 3. Clean the data (use the cleaned 'd3' in the function)
+d3 <- d3.0[complete.cases(d3.0),]
+
+
+# 4. Descriptive analysis:
+res_win2 <- compareGroups(Retirement ~ surface + 
+                                     gs_tournament + 
+                                     PR_hand + 
+                                     round_level + 
+                                     games + 
+                                     dif_age_PR + 
+                                     dif_rank_PR, 
+                          data = d3.0, # Use the cleaned data
+                          method = c(games = 2, dif_age_PR = 2, dif_rank_PR = 2))
+
+tab_win2 <- createTable(res_win2, show.p.overall = FALSE )
+print(tab_win2)
+```
+
+```{r}
+sum(data_PR$Retirement_PR, na.rm = TRUE)
+```
+
+There are only 6 matches where the PR player lose the match by Retirement.
+We will wait the information to have further details to do the next section.
+
+
+```{r warning=FALSE}
+## Retirement of protected ranking
+mod_ret_null <- glm(Retirement~1,d3,family=binomial)
+mod_ret_full <- glm(Retirement~.,d3,family=binomial)
+
+mod_ret1 <- stats::step(mod_ret_full, direction = "both", trace = FALSE)
+summary(mod_ret1)
+```
+
+No significant variable and this may be related to the low number of examples we have. 
+
+
+## Construction of the Appendix of the paper.
+
+```{r}
+data_before <- data %>%
+  filter(year >= 2000, year <= 2024)
+
+PR_summary_before <- data_before %>%
+  group_by(year) %>%
+  summarise(count = sum(PR == "Yes"))
+
+# 2. Create the bar chart
+gg_pr_before <- ggplot(PR_summary_before, aes(x = year, y = count)) +
+  geom_col(fill = "skyblue", color = "black") + 
+  # Force the x-axis to show every 2 years specifically
+  scale_x_continuous(breaks = seq(2000, 2024, by = 2), limits = c(1999.5, 2024.5)) + 
+  scale_y_continuous(breaks = seq(0, 100, by = 10), limits = c(0, 100.5)) +
+  labs(
+    x = "Year",
+    y = "Number of Matches"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_blank(),
+    plot.subtitle = element_blank(),
+    axis.title.x = element_text(size = 12, face = "bold", margin = margin(t = 10)),
+    axis.title.y = element_text(size = 12, face = "bold", margin = margin(r = 10)),
+    axis.text.x = element_text(angle = 45, hjust = 1, size = 11),
+    axis.text.y = element_text(size = 11),
+    panel.grid.minor = element_blank() # Cleans up the background
+  )
+
+# 3. Save the plot with professional proportions
+ggsave("Nb_PR_fulldatabase.png", plot = gg_pr_before, width = 8, height = 5, dpi = 300)
+```
+
+Appendix 2, combining the data before and after reconstructing the database:
+
+```{r}
+data_GS_before <- data %>%
+  filter(year >= 2000, year <= 2024, tourney_level_bucket == "Grand Slams")
+
+PR_summary_before2 <- data_GS_before %>%
+  group_by(year) %>%
+  summarise(count = sum(PR == "Yes"))
+
+PR_summary <- data_GS %>%
+  group_by(year) %>%
+  summarise(count = sum(PR == "Yes"))
+
+
+# Add a label column to both datasets so ggplot knows which is which
+PR_before <- PR_summary_before2 %>% mutate(Status = "Raw Database")
+PR_after <- PR_summary %>% mutate(Status = "Reconstructed Database")
+
+# Combine them into one stacked dataframe
+plot_data_combined <- bind_rows(PR_before, PR_after) %>%
+  # Make sure "Raw" comes first in the legend and on the plot
+  mutate(Status = factor(Status, levels = c("Raw Database", "Reconstructed Database")))
+
+gg_combined_dodged <- ggplot(plot_data_combined, aes(x = year, y = count, fill = Status)) +
+  # position_dodge places the bars side-by-side for each year
+  geom_col(position = position_dodge(width = 0.8), color = "black", linewidth = 0.3) + 
+  
+  # Custom academic colors
+  scale_fill_manual(values = c("Raw Database" = "#D55", "Reconstructed Database" = "#0072B2")) +
+  
+  scale_x_continuous(breaks = seq(2000, 2024, by = 2), limits = c(1999.5, 2024.5)) + 
+  # Use the max y-limit (100) so everything fits perfectly
+  scale_y_continuous(breaks = seq(0, 100, by = 10), limits = c(0, 100.5)) +
+  
+  labs(
+    x = "Year",
+    y = "Number of Matches",
+    fill = NULL # Removes the word "Status" above the legend
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_blank(),
+    plot.subtitle = element_blank(),
+    axis.title.x = element_text(size = 12, face = "bold", margin = margin(t = 10)),
+    axis.title.y = element_text(size = 12, face = "bold", margin = margin(r = 10)),
+    axis.text.x = element_text(angle = 45, hjust = 1, size = 11),
+    axis.text.y = element_text(size = 11),
+    legend.position = "bottom",
+    legend.text = element_text(size = 11, face = "bold"),
+    panel.grid.minor = element_blank()
+  )
+
+ggsave("Nb_PR_Combined_Dodged.png", plot = gg_combined_dodged, width = 8, height = 5, dpi = 300)
+```
+
+
+Appendix on missing data:
+
+```{r}
+# 1. Create a single, combined dataset for all 4 categories
+combined_summary <- data_GS %>%
+  group_by(year) %>%
+  summarise(
+    Qualifier = sum(winner_entry == "Qualifier" | loser_entry == "Qualifier", na.rm = TRUE),
+    `Wild Card` = sum(winner_entry == "Wild Card" | loser_entry == "Wild Card", na.rm = TRUE),
+    `Lucky Loser` = sum(winner_entry == "Lucky Loser" | loser_entry == "Lucky Loser", na.rm = TRUE),
+    Alternate = sum(winner_entry == "Alternate" | loser_entry == "Alternate", na.rm = TRUE)
+  ) %>%
+  pivot_longer(
+    cols = c("Qualifier", "Wild Card", "Lucky Loser", "Alternate"),
+    names_to = "Entry_Type",
+    values_to = "count"
+  )
+
+# Fix the order of the categories
+combined_summary$Entry_Type <- factor(
+  combined_summary$Entry_Type, 
+  levels = c("Qualifier", "Wild Card", "Lucky Loser", "Alternate")
+)
+
+# 2. Create the 2x2 Grid Plot with Shared Scales
+gg_combined_entries_fixed <- ggplot(combined_summary, aes(x = year, y = count)) +
+  geom_col(fill = "#0072B2", color = "black", linewidth = 0.3) + 
+  
+  # Removed 'scales = "free_y"' so they all share the exact same axis!
+  facet_wrap(~ Entry_Type, ncol = 2) +
+  
+  # X-axis set to every 4 years to prevent text overlap
+  scale_x_continuous(breaks = seq(2000, 2024, by = 4)) + 
+  
+  # Explicitly set the global Y-axis to fit the highest values (Qualifiers/WC)
+  scale_y_continuous(breaks = seq(0, 120, by = 20), limits = c(0, 120)) +
+  
+  labs(
+    x = "Year",
+    y = "Number of Matches"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_blank(),
+    plot.subtitle = element_blank(),
+    strip.text = element_text(size = 12, face = "bold"),
+    axis.title.x = element_text(size = 12, face = "bold", margin = margin(t = 10)),
+    axis.title.y = element_text(size = 12, face = "bold", margin = margin(r = 10)),
+    axis.text.x = element_text(angle = 45, hjust = 1, size = 10),
+    axis.text.y = element_text(size = 10),
+    panel.grid.minor = element_blank(),
+    panel.spacing = unit(1.5, "lines") 
+  )
+
+# 3. Save the plot
+ggsave("Nb_Special_Entries_GS_Fixed.png", plot = gg_combined_entries_fixed, width = 10, height = 7, dpi = 300)
+```
+
+
+
+
+
+
+
+
+
+
+
+
+
+
