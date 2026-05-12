@@ -261,6 +261,37 @@ data_GS <- data_GS %>%
                             labels = c(1, 2, 3, 4)))
 ```
 
+### Changes in the "games" variable 
+
+2 changes: 
+
+- Before : if there was a tie-break during the match, the variable "games" was equal to NA. Now having a tie-break during a match count for one game. No NA anymore when a match was played
+
+- Before : when RET in the score, it took only the games from the set before the RET (For example if it was 6-0 3-0 RET then it counted as 6). Now, with the same example, it counts as 9 as the 3 games in the second set were played and counted.
+
+
+```{r}
+data_GS <- data_GS %>%
+  mutate(
+    # Step 1: Delete parentheses and the tiebreak points inside them
+    clean_score = str_remove_all(score, "\\([^)]+\\)"),
+    
+    # Step 2: Extract the numbers that are left over
+    game_numbers = str_extract_all(clean_score, "\\d+"),
+    
+    # Step 3: Convert to numbers and sum them up
+    games = sapply(game_numbers, function(x) {
+      # If there are no numbers at all (like "W/O" or missing data), return NA
+      if (length(x) == 0 || all(is.na(x))) {
+        return(NA)
+      }
+      # Otherwise, sum up the extracted numbers
+      sum(as.numeric(x), na.rm = TRUE)
+    })
+  ) %>%
+  # Step 4: Delete the temporary calculation columns to keep your database clean
+  dplyr::select(-clean_score, -game_numbers)
+```
 
 ### Analysing the PR data compared to before
 
@@ -269,8 +300,6 @@ data_GS <- data_GS %>%
 data_PR <- data_GS %>%
   filter(PR == "Yes")
 ```
-
-Before database improvement
 
 ```{r}
 # Filter data and summarize
@@ -309,44 +338,8 @@ plot(gg_pr_before)
 # Save the plot as png to include in the report
 #ggsave("Nb_PR_fulldatabase.png", plot = gg_pr_before, width = 8, height = 5, dpi = 300)
 ```
+
 The plot of after the recovery of the database is provided later in the comments (Goal 2)
-
-
-The quality of PR data in the database is better mow than before.
-
-
-### Changes in the "games" variable 
-
-2 changes: 
-
-- Before : if there was a tie-break during the match, the variable "games" was equal to NA. Now having a tie-break during a match count for one game. No NA anymore when a match was played
-
-- Before : when RET in the score, it took only the games from the set before the RET (For example if it was 6-0 3-0 RET then it counted as 6). Now, with the same example, it counts as 9 as the 3 games in the second set were played and counted.
-
-
-```{r}
-data_GS <- data_GS %>%
-  mutate(
-    # Step 1: Delete parentheses and the tiebreak points inside them
-    clean_score = str_remove_all(score, "\\([^)]+\\)"),
-    
-    # Step 2: Extract the numbers that are left over
-    game_numbers = str_extract_all(clean_score, "\\d+"),
-    
-    # Step 3: Convert to numbers and sum them up
-    games = sapply(game_numbers, function(x) {
-      # If there are no numbers at all (like "W/O" or missing data), return NA
-      if (length(x) == 0 || all(is.na(x))) {
-        return(NA)
-      }
-      # Otherwise, sum up the extracted numbers
-      sum(as.numeric(x), na.rm = TRUE)
-    })
-  ) %>%
-  # Step 4: Delete the temporary calculation columns to keep your database clean
-  dplyr::select(-clean_score, -game_numbers)
-```
-
 
 # G1: Ranking well assigned
 
@@ -1076,6 +1069,11 @@ d2.0 <- data_PR[,c("year", "surface", "PR_hand", "non_PR_hand",
 d2.1 <- data_PR[,c("year", "surface", "PR_hand", "non_PR_hand",
                  "round_level", "dif_age_PR", "dif_rank_PR", "PRW", "games", "gs_tournament")]
 d2 <- d2.0[complete.cases(d2.0),]
+d2b <- d2.1[complete.cases(d2.1),]
+
+# 1. Change the baseline to "Hard" as it will help for interpretations
+d2$surface <- relevel(factor(d2$surface), ref = "Hard")
+d2b$surface <- relevel(factor(d2$surface), ref = "Hard")
 ```
 
 ## EDA
@@ -1278,21 +1276,246 @@ summary(mod_glm1)
 
 
 ```
+With stepwise selection of variables: games, dif_rank and gs_tournament were choosen (it would also be good with surface instedad of gs_tournament)
 
-- The difference between this method and the other one above is the replacement of gs_tournament by the surface. There is almost no difference: AIC criteria is better for the surface model while the Residual deviance is better for the gs_tournament criteria.
+
+
+We have to confirm it: 1000 seeded LASSO regression was applied:
 
 ```{r}
-# Model with only rank, games, surface 
-mod_glm2 <- glm(PRW ~  dif_rank_PR + games + gs_tournament, 
+# 1. Setup for Stability Selection
+n_runs <- 1000
+x <- model.matrix(PRW ~ . - PRL, data = d2)[, -1] 
+y <- d2$PRW
+pred_names <- colnames(x)
+
+# Create an empty matrix to store the results (100 rows x number of predictors)
+lasso_selections <- matrix(0, nrow = n_runs, ncol = length(pred_names))
+colnames(lasso_selections) <- pred_names
+
+# 2. Run LASSO 100 times with 100 different random seeds
+message("Running Stability Selection (100 LASSO iterations)...")
+for (i in 1:n_runs) {
+  
+  # Set a new, reproducible seed for each iteration
+  set.seed(i) 
+  
+  # Fit the CV LASSO
+  cv_fit <- cv.glmnet(x, y, alpha = 1, family = "binomial")
+  
+  # Extract the coefficients
+  coefs <- as.matrix(coef(cv_fit, s = "lambda.min"))
+  
+  # Identify which variables were NOT zero (excluding the intercept)
+  kept_vars <- rownames(coefs)[coefs != 0]
+  kept_vars <- kept_vars[kept_vars != "(Intercept)"]
+  
+  # Record a '1' in our matrix if the variable was kept
+  lasso_selections[i, kept_vars] <- 1
+}
+
+# 3. Calculate the Selection Frequency (Percentage)
+selection_freq <- colMeans(lasso_selections) * 100
+
+# 4. View the final, stable results!
+# Sort them from most frequently selected to least
+sort(selection_freq, decreasing = TRUE)
+```
+
+The LASSO method which minimize the risk of overfitting confirms the idea that: dif_rank and the surface (at least hard) and games are significant. Round and year could be also a variable to put in the models. We have to make a decision about year and round while comparing the models.
+ 
+
+To confirm that, a last method using Bootsrap was applied (just to be sure and not making mistake).
+
+With 1000 bootstrap iterations, we have selected the variables with a percentage higher than 70%. 
+The only selected variable is the difference in rank between the PR player and the non-PR player and the number of games.The difference of age could be considered.The difference with the glm proposed before is that the "surface" or "gs_tournament" variable is not significant at all. But Lasso confirmed that "games" is a significant variable.
+
+To run if you don't already have the matrix_sel for the bootstrap method
+```{r}
+# # To run only one time because it takes time
+# # 1. Setup
+# nboot <- 1000
+# # Identify your predictors (all columns in d2 except PRW)
+# pred_vars <- names(d2b)[-which(names(d2b) == "PRW")]
+# # Create an empty matrix to store results (1000 rows x number of variables)
+# matrix_sel <- matrix(0, nrow = nboot, ncol = length(pred_vars))
+# colnames(matrix_sel) <- pred_vars
+# 
+# # 2. The Bootstrap Loop
+# set.seed(123) # For reproducibility
+# for (i in 1:nboot) {
+#   # Create a bootstrap sample (resample with replacement)
+#   data_boot <- d2b[sample(1:nrow(d2b), replace = TRUE), ]
+# 
+#   # Fit a full model
+#   full_mod <- glm(PRW ~ ., data = data_boot, family = binomial)
+# 
+#   # Perform Stepwise Selection (Direction = "both" is standard)
+#   # trace=0 keeps the console clean
+#   step_mod <- stepAIC(full_mod, direction = "both", trace = 0)
+# 
+#   # Record which variables were kept in this iteration
+#   vars_kept <- names(coef(step_mod))
+#   matrix_sel[i, which(pred_vars %in% vars_kept)] <- 1
+# }
+# 
+# #Optional: Save it so you don't have to run it again (it takes a minute)
+# save(matrix_sel, file = "matrix_sel.RData")
+```
+
+```{r}
+load('matrix_sel.RData')
+nboot <- 1000
+pred_vars <- names(d2)[-which(names(d2)=='PRW')]
+prop_var <- 100*apply(matrix_sel,2,sum)/nboot
+par(mar=c(5,10,5,1))
+co <- ifelse(sort(prop_var)>70,"darkgreen","grey")
+barplot(sort(prop_var),horiz=TRUE,las=1, xlab="% selected", col=co)
+sel_var <- pred_vars[which(prop_var>70)]
+form <- as.formula(paste('PRW ~',paste0(sel_var,collapse = '+')))
+mod_prw_2 <- glm(form, d2, family=binomial)
+summary(mod_prw_2)
+```
+
+- Globaly, dif_rank and games were considered as significant by the 3 methods. The surface variable was also considered signidicant in  2 of the 3 methods. Thus, the final model will include dif_rank, games and the surface.
+Year was selected 50% of the time in the bootstrap method and around 70% in the Lasso method.
+
+Comparing models:
+
+```{r}
+# with round level
+mod_glm10 <- glm(PRW ~  dif_rank_PR + games + surface + round_level, 
+                     family = binomial, 
+                     data = d2)
+summary(mod_glm10)
+```
+
+```{r}
+# with round level and year
+mod_glm11 <- glm(PRW ~  dif_rank_PR + games + surface + round_level + year, 
+                     family = binomial, 
+                     data = d2)
+summary(mod_glm11)
+```
+```{r}
+# with year
+mod_glm12 <- glm(PRW ~  dif_rank_PR + games + surface + year, 
+                     family = binomial, 
+                     data = d2)
+summary(mod_glm12)
+```
+According to those 3 models, the one with year seems to be the best one with AIC criteria. It is also the simplest of the 3. However, year is not significant at all in the model. This model is not the final taken as the AIC is higher, the variable year is not significant and the model is not the simplest.
+
+
+
+```{r}
+# Final choosen model
+mod_glm2 <- glm(PRW ~  dif_rank_PR + games + surface, 
                      family = binomial, 
                      data = d2)
 summary(mod_glm2)
 ```
 
-- Remarks about mod_glm1 (variables: "are the surface"gs_tournament", "games" and "dif_rank"): The model is statistically significant for the games and dif_rank variables. It also seem like playing in RG and Wimbledon is significantly different than playing on a hard court like the Us Open or the Australian Open. There is not statistically difference between playing in the Australian Open and playing in the Us Open which is logic.
-
+Interpretation stays almost exactly the same as before.
 
 - Interpretation really quick: A Protected Ranking player's best chance of winning is a long match, against a lower-ranked opponent on a tournament like Roland Garros or Wimbledon.
+
+
+
+While a stability selection (1,000 bootstrap iterations) identified Ranking Difference and Games as the most consistent predictors and LASSO selection identified Surface in addition as a consistent predictor, the final chosen model (AIC 879.92) include those 3 variables. In the following section, we will take the model: mod_glm2 as the best model. 
+
+
+**Forest plot**
+
+Next figure shows the Odds Ratios (OR) of winning the match by the PR player associated to:
+
+- An increase of 294 positions (based on IQR) in the difference between the ranking position of the PR player and the rival.
+- An increase of 9 games (based on IQR) in the total number of games played during the match.
+- Playing on Grass compared to Hard.
+- Playing on Clay compared to Hard.
+
+
+```{r}
+
+# 1. Calculate the exact IQRs directly from your data
+iqr_rank <- round(IQR(d2$dif_rank_PR, na.rm = TRUE)) # e.g., 294
+iqr_games <- round(IQR(d2$games, na.rm = TRUE))      # e.g., 9
+
+# 2. Extract model results safely (DO NOT exponentiate yet!)
+# Note: Ensure you are using 'final_model_releveled' where 'Hard' is the baseline
+model_win_summary <- tidy(mod_glm2, conf.int = TRUE, exponentiate = FALSE)
+
+# 3. The Safer Rescaling Logic
+model_win_summary <- model_win_summary %>%
+  mutate(
+    # Multiply the raw log-odds and CIs by the IQR multipliers
+    estimate = case_when(
+      term == "dif_rank_PR" ~ -estimate * iqr_rank,
+      term == "games"       ~ estimate * iqr_games,
+      TRUE                  ~ estimate 
+    ),
+    conf.low = case_when(
+      term == "dif_rank_PR" ~ -conf.low * iqr_rank,
+      term == "games"       ~ conf.low * iqr_games,
+      TRUE                  ~ conf.low
+    ),
+    conf.high = case_when(
+      term == "dif_rank_PR" ~ -conf.high * iqr_rank,
+      term == "games"       ~ conf.high * iqr_games,
+      TRUE                  ~ conf.high
+    )
+  ) %>%
+  # NOW exponentiate everything to turn them into valid Odds Ratios
+  mutate(across(c(estimate, conf.low, conf.high), exp))
+
+# 4. Filter for specific terms and dynamically assign readable labels
+target_terms <- c("dif_rank_PR", "games", "surfaceClay", "surfaceGrass")
+
+# Create dynamic labels that inject your actual IQR numbers
+vars <- c(
+  paste0("Rank Advantage (+", iqr_rank, " positions)"),
+  paste0("Match Duration (+", iqr_games, " games)"),
+  "Playing on Clay (vs. Hard)",
+  "Playing on Grass (vs. Hard)"
+)
+
+plot_data <- model_win_summary %>%
+  filter(term %in% target_terms) %>%
+  mutate(term = factor(term, levels = rev(target_terms), labels = rev(vars))) 
+  # 'rev()' flips the order so the plot reads top-to-bottom in the order you requested
+
+# 5. Generate the Publication-Ready Plot
+gg_or <- ggplot(plot_data, aes(y = term, x = estimate, xmin = conf.low, xmax = conf.high)) +
+  # The reference line in professional blue
+  geom_vline(xintercept = 1, linetype = "dashed", color = "#0072B2", linewidth = 0.8) +
+  # Make the points and error bars crisp and bold
+  geom_pointrange(fatten = 3, color = "black", linewidth = 0.8) + 
+  # Log scale for Odds Ratios (Best Practice), with explicit clean breaks
+  scale_x_log10(
+    breaks = c(0.7, 0.8,0.9, 1,1.2, 1.4,1.6, 2,2.5, 3),
+    labels = c("0.7" ,"0.8","0.9", "1.0", "1.2" , "1.4", "1.6", "2.0","2.5", "3.0"),
+    limits = c(0.7, 3.5) 
+  ) + 
+  theme_minimal() +
+  labs(
+    x = "Odds Ratio (Log Scale)",
+    y = NULL
+  ) +
+  theme(
+    plot.title = element_blank(),
+    plot.subtitle = element_blank(),
+    axis.title.x = element_text(size = 12, face = "bold", margin = margin(t = 10)),
+    axis.text.y = element_text(size = 11, face = "bold"),
+    axis.text.x = element_text(size = 11),
+    panel.grid.minor = element_blank()
+  )
+
+print(gg_or)
+
+# 6. Save the plot
+# ggsave("odds_ratios_PR_players_final.png", plot = gg_or, width = 8, height = 4, dpi = 300)
+```
+
 
 ## Validity of the choosen variables
 
@@ -1300,7 +1523,7 @@ summary(mod_glm2)
 - No interactions detected at univariable level using an CART tree
 
 ```{r}
-cor_data <- data_PR[, c("year", "dif_rank_PR", "games")]
+cor_data <- data_PR[, c("dif_rank_PR", "games")]
 cor_matrix <- cor(cor_data, use = "complete.obs")
 kable(cor_matrix, digits=4)
 corrplot(cor_matrix, method = "shade", type = "lower")
@@ -1318,144 +1541,6 @@ mod_ct <- ctree(PRW ~ ., data = d2_cart)
 plot(mod_ct)
 ```
 
-### Second strategy to select the data: the bootstrap selection
-
-With 1000 bootstrap iterations, we have selected the variables with a percentage higher than 70%. 
-The only selected variable is the difference in rank between the PR player and the non-PR player and the number of games.The difference of age could be considered.The difference with the glm proposed before is that the "surface" or "gs_tournament" variable is not significant at all. 
-
-To run if you don't already have the matrix_sel for the bootstrap method
-```{r}
-# # To run only one time because it takes time
-# # 1. Setup
-# nboot <- 1000
-# # Identify your predictors (all columns in d2 except PRW)
-# pred_vars <- names(d2)[-which(names(d2) == "PRW")]
-# # Create an empty matrix to store results (1000 rows x number of variables)
-# matrix_sel <- matrix(0, nrow = nboot, ncol = length(pred_vars))
-# colnames(matrix_sel) <- pred_vars
-# 
-# # 2. The Bootstrap Loop
-# set.seed(123) # For reproducibility
-# for (i in 1:nboot) {
-#   # Create a bootstrap sample (resample with replacement)
-#   data_boot <- d2[sample(1:nrow(d2), replace = TRUE), ]
-#   
-#   # Fit a full model
-#   full_mod <- glm(PRW ~ ., data = data_boot, family = binomial)
-#   
-#   # Perform Stepwise Selection (Direction = "both" is standard)
-#   # trace=0 keeps the console clean
-#   step_mod <- stepAIC(full_mod, direction = "both", trace = 0)
-#   
-#   # Record which variables were kept in this iteration
-#   vars_kept <- names(coef(step_mod))
-#   matrix_sel[i, which(pred_vars %in% vars_kept)] <- 1
-# }
-# 
-# # Optional: Save it so you don't have to run it again (it takes a minute)
-# #save(matrix_sel, file = "matrix_sel.RData")
-```
-
-```{r}
-load('matrix_sel.RData')
-nboot <- 1000
-pred_vars <- names(d2)[-which(names(d2)=='PRW')]
-prop_var <- 100*apply(matrix_sel,2,sum)/nboot
-par(mar=c(5,10,5,1))
-co <- ifelse(sort(prop_var)>70,"darkgreen","grey")
-barplot(sort(prop_var),horiz=TRUE,las=1, xlab="% selected", col=co)
-sel_var <- pred_vars[which(prop_var>70)]
-form <- as.formula(paste('PRW ~',paste0(sel_var,collapse = '+')))
-mod_prw_2 <- glm(form, d2, family=binomial)
-summary(mod_prw_2)
-```
-This is not exactly the same result as the study, we have to speak of that in the report. Maybe try an other method better than stepwise. 
-
-
-
-```{r}
-# Model with only rank, games, surface 
-mod_glm3 <- glm(PRW ~  dif_rank_PR + games, 
-                     family = binomial, 
-                     data = d2)
-```
-
-
-### comparison of the 2 final models.
-
-```{r}
-final_mod_win1 <- mod_glm1
-summary(final_mod_win1)
-
-final_mod_win2 <- mod_glm3
-summary(final_mod_win2)
-```
-
-While a stability selection (1,000 bootstrap iterations) identified Ranking Difference and Games as the most consistent predictors, the final chosen model (AIC 880.08) also include Grand Slam Tournament. This variable improve a bit the model fit. It could be possible that the surface is the reason of this little upgrade. In the following section, we will take the model 1 as the best model (not the bootstrap selection). 
-
-
-**Forest plot**
-
-Next figure shows the Odds Ratios (OR) of winning the match by the PR player associated to:
-
-- An increase of 100 positions in the difference between the ranking position of the PR player and the rival.
-- Playing in the US Open.
-- Playing in Wimbledon.
-- Playing in the Australian Open.
-- Playing in Roland Garros.
-- An increase of 10 games in the total number of games played during the match..
-
-```{r}
-# 1. Tidy model (broom keeps the original std.error even when exponentiate = TRUE)
-model_win_summary <- tidy(final_mod_win1, conf.int = TRUE, exponentiate = TRUE)
-
-# 2. Safer Rescaling Logic
-model_win_summary <- model_win_summary %>%
-  mutate(
-    # Rank: multiplier 100
-    conf.low  = if_else(term == "dif_rank_PR", exp(-100 * (log(estimate) - 1.96 * std.error)), conf.low),
-    conf.high = if_else(term == "dif_rank_PR", exp(-100 * (log(estimate) + 1.96 * std.error)), conf.high),
-    estimate  = if_else(term == "dif_rank_PR", estimate^-100, estimate)
-  )
-
-# 3. Filter for specific terms and assign readable labels
-target_terms <- c("dif_rank_PR", "gs_tournamentroland garros", "gs_tournamentus open", "gs_tournamentwimbledon")
-vars <- c("Rank difference (+100)", "Playing at Roland Garros", "Playing at the US Open", "Playing at Wimbledon")
-
-plot_data <- model_win_summary %>%
-  filter(term %in% target_terms) %>%
-  mutate(term = factor(term, levels = target_terms, labels = vars))
-
-# 4. Generate the Publication-Ready Plot
-gg_or <- ggplot(plot_data, aes(y = term, x = estimate, xmin = conf.low, xmax = conf.high)) +
-  # The reference line in professional blue
-  geom_vline(xintercept = 1, linetype = "dashed", color = "#0072B2", linewidth = 0.8) +
-  # Make the points and error bars crisp and bold
-  geom_pointrange(fatten = 3, color = "black", linewidth = 0.8) + 
-  # Log scale for Odds Ratios (Best Practice), with explicit clean breaks
-  scale_x_log10(
-    breaks = c(0.5, 0.8, 1, 1.5, 2, 3, 4, 5),
-    labels = c("0.5", "0.8", "1.0", "1.5", "2.0", "3.0", "4.0", "5.0"),
-    limits = c(0.5, 5) # <--- This forces the axis to stretch from exactly 0.5 to 5.0
-  ) + 
-  theme_minimal() +
-  labs(
-    x = "Odds Ratio (Log Scale)",
-    y = NULL # Removes the unnecessary y-axis label since the categories are self-explanatory
-  ) +
-  theme(
-    plot.title = element_blank(),
-    plot.subtitle = element_blank(),
-    axis.title.x = element_text(size = 12, face = "bold", margin = margin(t = 10)),
-    axis.text.y = element_text(size = 11, face = "bold"),
-    axis.text.x = element_text(size = 11),
-    panel.grid.minor = element_blank() # Removes minor grid lines to make the plot cleaner
-  )
-
-print(gg_or)
-# 5. Save the plot
-#ggsave("odds_ratios_PR_players.png", plot = gg_or, width = 8, height = 4, dpi = 300)
-```
 
 # G3: Retirements in Protected Ranking
 
