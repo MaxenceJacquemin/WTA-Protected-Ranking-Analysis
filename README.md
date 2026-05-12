@@ -22,7 +22,7 @@ PR entry. The second is the database used to provide the analysis.
 
 ## Prerequisites
 The analysis was conducted in **R (version 4.4.2)**. To run the scripts, ensure you have the following packages installed:
-`binom`, `BradleyTerry2`, `broom`, `car`, `caret`, `compareGroups`, `corrplot`, `data.table`, `DHARMa`, `dplyr`, `effects`, `emmeans`, `fmsb`, `forcats`, `ggplot2`, `knitr`, `lme4`, `MASS`, `mgcv`, `mgcViz`, `party`, `pheatmap`, `readxl`, `reshape2`, `splines`, `stringr`, `tidyr`.
+`binom`, `BradleyTerry2`, `broom`, `car`, `caret`, `compareGroups`, `corrplot`, `data.table`, `DHARMa`, `dplyr`, `effects`, `emmeans`, `fmsb`, `forcats`, `ggplot2`, `knitr`, `lme4`, `MASS`, `mgcv`, `mgcViz`, `party`, `pheatmap`, `readxl`, `reshape2`, `splines`, `stringr`, `tidyr`, `fmsb`.
 
 ## Usage
 To reproduce the analysis, clone this repository and open the primary `.rmd` or `.R` script in RStudio. Ensure that your working directory is set to the root of the cloned repository so that relative file paths (e.g., loading the Excel file) resolve correctly. 
