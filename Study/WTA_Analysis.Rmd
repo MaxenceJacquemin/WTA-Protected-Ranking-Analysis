@@ -358,28 +358,34 @@ data1 <- data_GS
 ### EDA
 
 ```{r}
-# We have the median [Q1, Q3] format for Games, Age, and Rank
-res_data <- compareGroups(~ surface +
-                            gs_tournament +
-                            round +
-                            round_level +
-                            match_outcome + 
-                            winner_entry + 
-                            loser_entry + 
-                            PR + 
-                            games + 
-                            dif_age + 
-                            dif_rank, 
-                          data = data1,
-                          method = c(games = 2, dif_age = 2, dif_rank = 2))
 
-# 2. Create the table
-# show.p.overall = FALSE removes the p-value column
-# hide.no = "No" hides the 'No' row for binary variables if desired
-tab_data <- createTable(res_data, show.p.overall = FALSE)
+# --- OPTION A: THE OVERALL SUMMARY TABLE (No Valid N, No P-value) ---
+res_overall <- compareGroups(~ surface + 
+                               gs_tournament + 
+                               round_level + 
+                               match_outcome + 
+                               winner_entry + 
+                               loser_entry + 
+                               PR + 
+                               games, 
+                             data = data1,
+                             method = c(games = 2, mean_age = 2, mean_rank = 2))
 
-# 3. Print the result
-print(tab_data)
+# Create table, hide the N column (show.n = FALSE)
+tab_overall <- createTable(res_overall, show.n = FALSE, show.p.overall = FALSE)
+print(tab_overall)
+
+
+# 1. Pool all player ages together
+all_ages <- c(data1$winner_age, data1$loser_age)
+message("True Player Age Stats:")
+quantile(all_ages, probs = c(0.25, 0.5, 0.75), na.rm = TRUE)
+
+# 2. Pool all player ranks together
+all_ranks <- c(data1$winner_rank, data1$loser_rank)
+message("\nTrue Player Rank Stats:")
+quantile(all_ranks, probs = c(0.25, 0.5, 0.75), na.rm = TRUE)
+
 ```
 
 Some little commentaries: matches seems to be almost equally distribute (2 grand slams on hard, 51.8%). Same remark for the rounds. 1.39% of all the matches was not complete. We only have few Alternate and Lucky Loser players in the database (<1%). This may be a problem. The median difference of rank is -28 rank which means that matches are often unbalanced according to ranks.
@@ -620,6 +626,136 @@ print(gg_matrix)
 # Save the plot
 #ggsave("matrix_BTm.png", plot = gg_matrix, width = 8, height = 6.5, dpi = 300)
 ```
+```{r}
+bt_prob_ci <- function(model, ref) {
+  
+  # coeficientes y matriz var-cov
+  coefs <- coef(model)
+  V <- vcov(model)
+  
+  # add refernce with value zero
+  all_players <- c(ref, names(coefs))
+  theta <- c(0, coefs)
+  names(theta) <- all_players
+  
+  # expand matrix de var-cov including reference  
+  V_full <- matrix(0, length(theta), length(theta))
+  rownames(V_full) <- colnames(V_full) <- all_players
+  
+  # fill existent submatrix
+  V_full[names(coefs), names(coefs)] <- V
+  
+  # create results
+  res <- expand.grid(i = all_players, j = all_players)
+  
+  res$prob  <- NA
+  res$lower <- NA
+  res$upper <- NA
+  
+  for (k in 1:nrow(res)) {
+    
+    i <- res$i[k] # player1 (Column)
+    j <- res$j[k] # player2 (Row)
+    
+    # 🔧 REVERSED DIFFERENCE: Now calculates probability that ROW beats COLUMN
+    eta <- theta[j] - theta[i]
+    
+    # varianza
+    var_eta <- V_full[i,i] + V_full[j,j] - 2 * V_full[i,j]
+    se_eta <- sqrt(var_eta)
+    
+    # IC en logit
+    lower_eta <- eta - 1.96 * se_eta
+    upper_eta <- eta + 1.96 * se_eta
+    
+    # transformar a probabilidad
+    res$prob[k]  <- plogis(eta)
+    res$lower[k] <- plogis(lower_eta)
+    res$upper[k] <- plogis(upper_eta)
+  }
+  
+  colnames(res)[1:2] <- c('player1','player2')
+  res$player1 <- gsub(pattern = '..',replacement = '',res$player1,fixed = TRUE)
+  res$player2 <- gsub(pattern = '..',replacement = '',res$player2,fixed = TRUE)
+  
+  return(res)
+}
+
+res <- bt_prob_ci(raw_bt_model, ref='Direct Entry')
+
+# 1. Create a dictionary to map full names to abbreviations
+abbr_map <- c(
+  "Alternate"         = "A",
+  "Direct Entry"      = "DE",
+  "Lucky Loser"       = "LL",
+  "Protected Ranking" = "PR",
+  "Qualifier"         = "Q",
+  "Wild Card"         = "WC"
+)
+
+# Apply the abbreviations
+res <- res %>%
+  mutate(player1_abbr = abbr_map[player1])
+
+# 2. Define consistent ordering for the matrix
+order_levels_full <- c("Direct Entry", "Protected Ranking", "Wild Card", "Qualifier", "Lucky Loser", "Alternate")
+order_levels_abbr <- abbr_map[order_levels_full]
+
+# 3. Factor the variables and filter for the flipped triangular matrix
+res_plot <- res %>%
+  mutate(
+    player1 = factor(player1, levels = order_levels_full),
+    player2 = factor(player2, levels = order_levels_full),
+    player1_abbr = factor(player1_abbr, levels = order_levels_abbr)
+  ) %>%
+  # Filter to keep the triangle
+  filter(as.numeric(player1) >= as.numeric(player2))
+
+# 4. Generate the Plot
+gg_matrix <- ggplot(res_plot, aes(x = player1_abbr, y = player2, fill = prob)) +
+  geom_tile(color = "white", linewidth = 0.5) +
+  
+  # 🔧 TEXT FIX: Removed the space after the comma inside the brackets to save horizontal space
+  # 🔧 TEXT SIZE: Shrunk from 3.2 to 2.6 to prevent spilling into other cells
+  geom_text(aes(label = sprintf("%.2f\n[%.2f,%.2f]", prob, lower, upper)),
+            size = 3.5, fontface = "bold", lineheight = 0.9) +
+  
+  # Standard color scheme (Red-White-Blue)
+  scale_fill_gradient2(
+    low = "#B2182B", 
+    mid = "#F7F7F7", 
+    high = "#2166AC", 
+    midpoint = 0.5,
+    limits = c(0,1),
+    name = "P(Row > Col)" # 🔧 Updated label to reflect the new math direction
+  ) +
+  
+  scale_x_discrete() +
+  
+  # 🔧 Y-axis on the right (ordinary text)
+  scale_y_discrete(position = "right") +
+  coord_fixed(clip = "off") +
+  
+  theme_minimal(base_size = 12) +
+  theme(
+    axis.title = element_blank(),
+    axis.text = element_text(face = "bold", size = 12),
+    axis.text.x = element_text(angle = 0),
+    legend.title = element_text(face = "bold"),
+    panel.grid = element_blank(),
+    
+    # 🔧 Color Legend on the LEFT
+    legend.position = "left",
+    
+    # Adjusted margins to balance the left legend and right Y-axis
+    plot.margin = margin(t = 10, r = 10, b = 10, l = 10)
+  )
+
+print(gg_matrix)
+
+#ggsave('matrix_BTm.png', plot = gg_matrix, height = 7, width = 8, dpi = 300)
+```
+
 
 The data shows a clear hierarchy in how Protected Ranking (PR) players perform against other entry types. PR players consistently defeat lower-ranked categories but Alternate, showing strong win probabilities against Lucky Losers (0.64), Wild Cards (0.59) and Qualifiers (0.54) players. However, the match up against Alternate is nearly a coin toss at 0.49. But we  have to keep in mind that the Alternate category was not statistically significant. This might be due to small sample sizes.
 
@@ -879,7 +1015,7 @@ Trying to plot the results
 # 1. Create a prediction data frame
 # We use the range from your actual data
 plot_data_spline <- expand.grid(
-  dif_rank = seq(-500, 500, length.out = 200), # Increased to 200 for smoother curves
+  dif_rank = seq(-250, 250, length.out = 200), # Increased to 200 for smoother curves
   entry_A = factor(unique(data_agg2$entry_A))
 )
 
@@ -930,7 +1066,7 @@ gg_win_prob_spline <- ggplot(plot_data_spline, aes(x = dif_rank, y = prob, color
 
 print(gg_win_prob_spline)
 # 4. Save the plot with professional proportions
-# ggsave("predictedwinprobspline.png", plot = gg_win_prob_spline, width = 8, height = 5, dpi = 300)
+#ggsave("predictedwinprobspline.png", plot = gg_win_prob_spline, width = 8, height = 5, dpi = 300)
 ```
 
 # Model with splines, df = 3, no interaction term
@@ -1094,7 +1230,7 @@ res_win <- compareGroups(PRW ~  surface +
                                 data = d2.0_clean,
                                 method = c(games = 2, dif_age_PR = 2, dif_rank_PR = 2))
 
-tab_win <- createTable(res_win, show.p.overall = FALSE)
+tab_win <- createTable(res_win, show.p.overall = TRUE)
 print(tab_win)
 
 ```
@@ -1437,9 +1573,13 @@ Next figure shows the Odds Ratios (OR) of winning the match by the PR player ass
 
 ```{r}
 
-# 1. Calculate the exact IQRs directly from your data
-iqr_rank <- round(IQR(d2$dif_rank_PR, na.rm = TRUE)) # e.g., 294
-iqr_games <- round(IQR(d2$games, na.rm = TRUE))      # e.g., 9
+# # To use IQR: 9 and 294
+# iqr_rank <- round(IQR(d2$dif_rank_PR, na.rm = TRUE)) # e.g., 294
+# iqr_games <- round(IQR(d2$games, na.rm = TRUE))      # e.g., 9
+
+iqr_rank <- 100
+iqr_games <- 10
+
 
 # 2. Extract model results safely (DO NOT exponentiate yet!)
 # Note: Ensure you are using 'final_model_releveled' where 'Hard' is the baseline
@@ -1492,9 +1632,9 @@ gg_or <- ggplot(plot_data, aes(y = term, x = estimate, xmin = conf.low, xmax = c
   geom_pointrange(fatten = 3, color = "black", linewidth = 0.8) + 
   # Log scale for Odds Ratios (Best Practice), with explicit clean breaks
   scale_x_log10(
-    breaks = c(0.7, 0.8,0.9, 1,1.2, 1.4,1.6, 2,2.5, 3),
-    labels = c("0.7" ,"0.8","0.9", "1.0", "1.2" , "1.4", "1.6", "2.0","2.5", "3.0"),
-    limits = c(0.7, 3.5) 
+    breaks = c(0.4, 0.6, 0.8, 1,1.2, 1.5,1.8, 2.1,2.5),
+    labels = c("0.4","0.6" ,"0.8", "1.0", "1.2" , "1.5", "1.8", "2.1","2.5"),
+    limits = c(0.4, 2.5) 
   ) + 
   theme_minimal() +
   labs(
@@ -1513,7 +1653,7 @@ gg_or <- ggplot(plot_data, aes(y = term, x = estimate, xmin = conf.low, xmax = c
 print(gg_or)
 
 # 6. Save the plot
-# ggsave("odds_ratios_PR_players_final.png", plot = gg_or, width = 8, height = 4, dpi = 300)
+#ggsave("odds_ratios_PR_players_final.png", plot = gg_or, width = 8, height = 4, dpi = 300)
 ```
 
 
@@ -1605,7 +1745,7 @@ res_win2 <- compareGroups(Retirement ~ surface +
                           data = d3.0, # Use the cleaned data
                           method = c(games = 2, dif_age_PR = 2, dif_rank_PR = 2))
 
-tab_win2 <- createTable(res_win2, show.p.overall = FALSE )
+tab_win2 <- createTable(res_win2, show.p.overall = TRUE )
 print(tab_win2)
 ```
 
